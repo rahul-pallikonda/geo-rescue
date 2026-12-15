@@ -1,0 +1,1114 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  BookOpen,
+  Camera,
+  Database,
+  MapPin,
+  PhoneCall,
+  Radio,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Trash2,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import RescueMap, { MapHighlightTarget } from "./RescueMap";
+import {
+  EmergencyType,
+  RescueResource,
+  Severity,
+  SosIncident,
+  StorageBackend,
+} from "@/lib/types";
+import {
+  QueuedSosItem,
+  cacheNearbyResources,
+  dispatchOrQueueSos,
+  flushOfflineSosQueue,
+  getCachedResources,
+  getQueuedSosItems,
+} from "@/lib/offlineQueue";
+import { DEFAULT_RESOURCES, haversineKm } from "@/lib/spatial";
+import {
+  EMERGENCY_HELPLINES,
+  OFFLINE_EMERGENCY_GUIDES,
+} from "@/lib/emergencyGuides";
+
+type VictimTab = "sos" | "guides";
+
+const EMERGENCY_TYPES: Array<{ value: EmergencyType; label: string }> = [
+  { value: "medical", label: "Medical" },
+  { value: "flood", label: "Flood" },
+  { value: "fire", label: "Fire" },
+  { value: "earthquake", label: "Quake" },
+  { value: "stranded", label: "Stranded" },
+  { value: "other", label: "Other" },
+];
+
+async function compressEmergencyImage(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not read image file."));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 900;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Canvas image processing unavailable.");
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL("image/jpeg", 0.72);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export default function VictimPortal() {
+  const [activeTab, setActiveTab] = useState<VictimTab>("sos");
+  const [isBrowserOnline, setIsBrowserOnline] = useState(true);
+  const [simulateLowSignal, setSimulateLowSignal] = useState(false);
+
+  const [backend, setBackend] = useState<StorageBackend>(
+    "local-spatial-fallback"
+  );
+  const [postgisReady, setPostgisReady] = useState(false);
+
+  const [lat, setLat] = useState(17.385);
+  const [lng, setLng] = useState(78.4867);
+  const [radiusKm, setRadiusKm] = useState(15);
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [gpsStatus, setGpsStatus] = useState("Ready (tap GPS or map)");
+  const [sosMode, setSosMode] = useState<"quick" | "detailed">("quick");
+
+  // SOS form state
+  const [reporterName, setReporterName] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
+  const [emergencyType, setEmergencyType] = useState<EmergencyType>("medical");
+  const [severity, setSeverity] = useState<Severity>("critical");
+  const [peopleCount, setPeopleCount] = useState(1);
+  const [notes, setNotes] = useState("");
+  const [imageData, setImageData] = useState<string | undefined>(undefined);
+  const [imageLabel, setImageLabel] = useState<string>("");
+  const [submitting, setSubmitting] = useState(false);
+
+  // Victim's own submitted/synced SOS receipts + nearby shelters
+  const [resources, setResources] = useState<RescueResource[]>([]);
+  const [highlightedTarget, setHighlightedTarget] =
+    useState<MapHighlightTarget | null>(null);
+  const [mySentIncidents, setMySentIncidents] = useState<SosIncident[]>([]);
+  const [queuedItems, setQueuedItems] = useState<QueuedSosItem[]>([]);
+  const [bannerMessage, setBannerMessage] = useState<{
+    text: string;
+    tone: "warning" | "success";
+  } | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  const effectiveOffline = !isBrowserOnline || simulateLowSignal;
+
+  const refreshQueue = useCallback(async () => {
+    const items = await getQueuedSosItems();
+    setQueuedItems(items);
+  }, []);
+
+  const loadHealth = useCallback(async () => {
+    if (effectiveOffline) return;
+    try {
+      const res = await fetch("/api/health");
+      if (res.ok) {
+        const data = (await res.json()) as {
+          backend: StorageBackend;
+          postgisReady: boolean;
+        };
+        setBackend(data.backend);
+        setPostgisReady(data.postgisReady);
+      }
+    } catch {
+      // Ignore while offline
+    }
+  }, [effectiveOffline]);
+
+  const loadResources = useCallback(async () => {
+    if (effectiveOffline) {
+      const cached = await getCachedResources();
+      if (cached && cached.resources.length > 0) {
+        const recalculated = cached.resources
+          .map((r) => ({
+            ...r,
+            distanceKm: haversineKm(lat, lng, r.lat, r.lng),
+          }))
+          .filter(
+            (r) => categoryFilter === "all" || r.category === categoryFilter
+          )
+          .sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0));
+        setResources(recalculated);
+        return;
+      }
+      setResources(
+        DEFAULT_RESOURCES.map((r) => ({
+          ...r,
+          distanceKm: haversineKm(lat, lng, r.lat, r.lng),
+        }))
+          .filter(
+            (r) => categoryFilter === "all" || r.category === categoryFilter
+          )
+          .sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0))
+      );
+      return;
+    }
+
+    try {
+      const params = new URLSearchParams({
+        lat: String(lat),
+        lng: String(lng),
+        radiusKm: String(radiusKm),
+        category: categoryFilter,
+      });
+      const res = await fetch(`/api/resources/nearby?${params.toString()}`);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          resources: RescueResource[];
+          backend: StorageBackend;
+        };
+        setResources(data.resources);
+        setBackend(data.backend);
+        await cacheNearbyResources(lat, lng, data.resources);
+      }
+    } catch {
+      const cached = await getCachedResources();
+      if (cached) {
+        setResources(cached.resources);
+      }
+    }
+  }, [lat, lng, radiusKm, categoryFilter, effectiveOffline]);
+
+  const handleSyncQueue = useCallback(
+    async (silent = false) => {
+      if (effectiveOffline) {
+        if (!silent) {
+          setBannerMessage({
+            text: "Still in low-signal / offline mode. Restore signal to sync queued SOS alerts.",
+            tone: "warning",
+          });
+        }
+        return;
+      }
+
+      setSyncing(true);
+      try {
+        const result = await flushOfflineSosQueue({ simulateLowSignal });
+        await refreshQueue();
+        if (result.syncedCount > 0) {
+          setMySentIncidents((prev) => [
+            ...result.syncedIncidents,
+            ...prev.filter(
+              (p) => !result.syncedIncidents.some((s) => s.id === p.id)
+            ),
+          ]);
+          setBannerMessage({
+            text: `Signal restored! Automatically synced ${result.syncedCount} queued SOS alert${result.syncedCount > 1 ? "s" : ""} to Responders.`,
+            tone: "success",
+          });
+        } else if (!silent && result.remainingCount === 0) {
+          setBannerMessage({
+            text: "All SOS alerts are synced with the rescue center.",
+            tone: "success",
+          });
+        }
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [effectiveOffline, simulateLowSignal, refreshQueue]
+  );
+
+  useEffect(() => {
+    setIsBrowserOnline(
+      typeof navigator !== "undefined" ? navigator.onLine : true
+    );
+    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    const onOnline = () => setIsBrowserOnline(true);
+    const onOffline = () => setIsBrowserOnline(false);
+
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    refreshQueue();
+
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [refreshQueue]);
+
+  useEffect(() => {
+    loadHealth();
+    loadResources();
+  }, [loadHealth, loadResources]);
+
+  useEffect(() => {
+    if (!effectiveOffline && queuedItems.length > 0) {
+      handleSyncQueue(true);
+    }
+  }, [effectiveOffline, queuedItems.length, handleSyncQueue]);
+
+  useEffect(() => {
+    if (effectiveOffline || queuedItems.length === 0) return;
+    const id = setInterval(() => {
+      handleSyncQueue(true);
+    }, 10_000);
+    return () => clearInterval(id);
+  }, [effectiveOffline, queuedItems.length, handleSyncQueue]);
+
+  function handleDetectGps() {
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setGpsStatus("Geolocation unsupported — click map to set pin");
+      return;
+    }
+    setGpsStatus("Acquiring GPS coordinates...");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLat(Number(pos.coords.latitude.toFixed(6)));
+        setLng(Number(pos.coords.longitude.toFixed(6)));
+        setGpsStatus(`GPS locked (±${Math.round(pos.coords.accuracy)}m)`);
+      },
+      (err) => {
+        setGpsStatus(`GPS unavailable (${err.message}) — tap map to set pin`);
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30_000 }
+    );
+  }
+
+  function resolveBestCoords(): Promise<{ targetLat: number; targetLng: number }> {
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      return Promise.resolve({ targetLat: lat, targetLng: lng });
+    }
+    return new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const freshLat = Number(pos.coords.latitude.toFixed(6));
+          const freshLng = Number(pos.coords.longitude.toFixed(6));
+          setLat(freshLat);
+          setLng(freshLng);
+          setGpsStatus(`GPS locked (±${Math.round(pos.coords.accuracy)}m)`);
+          resolve({ targetLat: freshLat, targetLng: freshLng });
+        },
+        () => {
+          resolve({ targetLat: lat, targetLng: lng });
+        },
+        { enableHighAccuracy: true, timeout: 3500, maximumAge: 30_000 }
+      );
+    });
+  }
+
+  async function submitSosPayload(fields: {
+    reporterName: string;
+    contactPhone: string;
+    emergencyType: EmergencyType;
+    severity: Severity;
+    peopleCount: number;
+    notes: string;
+    targetLat: number;
+    targetLng: number;
+  }) {
+    const clientId =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `sos-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    const outcome = await dispatchOrQueueSos(
+      {
+        clientId,
+        reporterName: fields.reporterName,
+        contactPhone: fields.contactPhone,
+        emergencyType: fields.emergencyType,
+        severity: fields.severity,
+        peopleCount: fields.peopleCount,
+        notes: fields.notes,
+        imageData,
+        lat: fields.targetLat,
+        lng: fields.targetLng,
+        clientCreatedAt: new Date().toISOString(),
+      },
+      { simulateLowSignal, timeoutMs: 4500 }
+    );
+
+    await refreshQueue();
+
+    if (outcome.mode === "sent") {
+      setMySentIncidents((prev) => [outcome.incident, ...prev]);
+      setBannerMessage({
+        text: `SOS sent to Responders! Nearest help: ${
+          outcome.nearestResources[0]?.name ?? "Nearby Rescue Unit"
+        } (${outcome.nearestResources[0]?.distanceKm ?? "?"} km away).`,
+        tone: "success",
+      });
+    } else {
+      setBannerMessage({
+        text: `Saved offline in IndexedDB (${outcome.reason}). Auto-sends when signal returns.`,
+        tone: "warning",
+      });
+    }
+
+    setNotes("");
+    setImageData(undefined);
+    setImageLabel("");
+  }
+
+  async function handleInstantSos() {
+    setSubmitting(true);
+    try {
+      const { targetLat, targetLng } = await resolveBestCoords();
+      await submitSosPayload({
+        reporterName: reporterName.trim() || "Quick SOS Victim",
+        contactPhone: contactPhone.trim(),
+        emergencyType: "other",
+        severity: "critical",
+        peopleCount: 1,
+        notes: "Instant 1-tap location SOS (no form details entered)",
+        targetLat,
+        targetLng,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSubmitSos(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reporterName.trim()) {
+      setBannerMessage({
+        text: "Please enter your name or identifier so rescue teams can locate you.",
+        tone: "warning",
+      });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await submitSosPayload({
+        reporterName: reporterName.trim(),
+        contactPhone: contactPhone.trim(),
+        emergencyType,
+        severity,
+        peopleCount,
+        notes: notes.trim(),
+        targetLat: lat,
+        targetLng: lng,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSelectPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setBannerMessage({
+        text: "Please choose an image file (JPG, PNG, or WebP).",
+        tone: "warning",
+      });
+      return;
+    }
+    try {
+      const compressed = await compressEmergencyImage(file);
+      if (compressed.length > 1_500_000) {
+        setBannerMessage({
+          text: "Image is still too large after compression. Please pick a smaller photo.",
+          tone: "warning",
+        });
+        return;
+      }
+      const approxKb = Math.max(1, Math.round((compressed.length * 0.75) / 1024));
+      setImageData(compressed);
+      setImageLabel(`${file.name} (~${approxKb} KB compressed for low signal)`);
+    } catch {
+      setBannerMessage({
+        text: "Unable to process that image file.",
+        tone: "warning",
+      });
+    }
+  }
+
+  function renderPhotoField(inputId: string, labelText: string) {
+    return (
+      <div className="form-group">
+        <label className="form-label" htmlFor={inputId}>
+          {labelText}
+        </label>
+        <div
+          style={{
+            display: "flex",
+            gap: 8,
+            alignItems: "center",
+            flexWrap: "wrap",
+          }}
+        >
+          <label
+            htmlFor={inputId}
+            className="btn"
+            style={{ cursor: "pointer" }}
+          >
+            <Camera size={15} />
+            {imageData ? "Change Photo" : "Add / Take Photo"}
+          </label>
+          <input
+            id={inputId}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleSelectPhoto}
+            style={{ display: "none" }}
+          />
+          {imageData && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setImageData(undefined);
+                setImageLabel("");
+              }}
+            >
+              <Trash2 size={14} />
+              Remove
+            </button>
+          )}
+        </div>
+        {imageLabel && (
+          <div className="muted" style={{ marginTop: 6 }}>
+            {imageLabel}
+          </div>
+        )}
+        {imageData && (
+          <div style={{ marginTop: 8 }}>
+            <img
+              src={imageData}
+              alt="Attached emergency scene preview"
+              style={{
+                width: "100%",
+                maxHeight: 170,
+                objectFit: "cover",
+                borderRadius: 10,
+                border: "1px solid var(--border)",
+              }}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <div className="brand-icon">
+              <ShieldAlert size={20} />
+            </div>
+            <div>
+              <h1>Geo Rescue — Victim SOS Portal</h1>
+              <p>Emergency Help, Offline SOS Queue &amp; Nearby Shelters</p>
+            </div>
+          </div>
+
+          <div className="status-controls">
+            <span className={`pill ${effectiveOffline ? "offline" : "online"}`}>
+              {effectiveOffline ? <WifiOff size={14} /> : <Wifi size={14} />}
+              {simulateLowSignal
+                ? "Simulated 1-Bar / Offline"
+                : isBrowserOnline
+                  ? "Signal Online"
+                  : "Device Offline"}
+            </span>
+
+            <span className="pill db">
+              <Database size={14} />
+              {backend === "postgres-postgis"
+                ? postgisReady
+                  ? "PostgreSQL GiST Spatial"
+                  : "PostgreSQL Ready"
+                : "Local Spatial Fallback"}
+            </span>
+
+            <button
+              type="button"
+              className={`btn ${simulateLowSignal ? "btn-warning" : ""}`}
+              onClick={() => setSimulateLowSignal((prev) => !prev)}
+            >
+              <Radio size={15} />
+              {simulateLowSignal
+                ? "Restore Signal (Test Sync)"
+                : "Simulate 1-Bar / Offline"}
+            </button>
+
+            <button
+              type="button"
+              className="btn"
+              disabled={syncing || queuedItems.length === 0 || effectiveOffline}
+              onClick={() => handleSyncQueue(false)}
+            >
+              <RefreshCw size={15} />
+              Queue ({queuedItems.length})
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <nav className="nav-tabs" aria-label="Victim portal sections">
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "sos" ? "active" : ""}`}
+          onClick={() => setActiveTab("sos")}
+        >
+          <AlertTriangle size={16} />
+          Request SOS &amp; Nearby Help
+        </button>
+
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "guides" ? "active" : ""}`}
+          onClick={() => setActiveTab("guides")}
+        >
+          <BookOpen size={16} />
+          Offline Guides &amp; Helplines
+        </button>
+      </nav>
+
+      <main className="main-content">
+        {bannerMessage && (
+          <div
+            className={`banner ${
+              bannerMessage.tone === "success" ? "success" : ""
+            }`}
+          >
+            <span>{bannerMessage.text}</span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setBannerMessage(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {queuedItems.length > 0 && (
+          <div className="banner">
+            <div>
+              <strong>
+                {queuedItems.length} SOS alert
+                {queuedItems.length > 1 ? "s" : ""} safely stored on your device
+                (IndexedDB)
+              </strong>{" "}
+              — Geo Rescue will transmit automatically as soon as signal is
+              restored.
+            </div>
+            <button
+              type="button"
+              className="btn btn-warning"
+              disabled={effectiveOffline || syncing}
+              onClick={() => handleSyncQueue(false)}
+            >
+              <RefreshCw size={14} />
+              {effectiveOffline ? "Waiting for Signal..." : "Sync Now"}
+            </button>
+          </div>
+        )}
+
+        {activeTab === "sos" && (
+          <div className="grid-main">
+            <section className="card">
+              <div className="card-title">
+                <span>Send Emergency SOS</span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`type-chip ${sosMode === "quick" ? "selected" : ""}`}
+                    style={{ padding: "5px 10px" }}
+                    onClick={() => setSosMode("quick")}
+                  >
+                    Instant SOS
+                  </button>
+                  <button
+                    type="button"
+                    className={`type-chip ${sosMode === "detailed" ? "selected" : ""}`}
+                    style={{ padding: "5px 10px" }}
+                    onClick={() => setSosMode("detailed")}
+                  >
+                    Add Details
+                  </button>
+                </div>
+              </div>
+
+              {sosMode === "quick" ? (
+                <div>
+                  <p className="muted" style={{ marginTop: 0 }}>
+                    No form needed — grabs your present GPS location
+                    ({lat.toFixed(4)}, {lng.toFixed(4)}) and sends an urgent
+                    critical alert immediately (or queues offline at 0–1 bar).
+                  </p>
+
+                  <div className="form-group">
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: 8,
+                      }}
+                    >
+                      <span className="form-label" style={{ margin: 0 }}>
+                        Present Location ({gpsStatus})
+                      </span>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+                        onClick={handleDetectGps}
+                      >
+                        <MapPin size={13} />
+                        Refresh GPS
+                      </button>
+                    </div>
+                  </div>
+
+                  {renderPhotoField(
+                    "sos-image-quick",
+                    "Optional Photo (Auto-compressed for low signal)"
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleInstantSos}
+                    className="btn btn-danger sos-submit"
+                    style={{ padding: "16px", fontSize: "1.02rem" }}
+                  >
+                    <Send size={18} />
+                    {submitting
+                      ? "Sending Location..."
+                      : effectiveOffline
+                        ? "Queue Instant SOS Offline (Location + Photo)"
+                        : "Send Present Location SOS Now"}
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSubmitSos}>
+                <div className="form-group">
+                  <label className="form-label">Emergency Type</label>
+                  <div className="type-grid">
+                    {EMERGENCY_TYPES.map((t) => (
+                      <button
+                        key={t.value}
+                        type="button"
+                        className={`type-chip ${
+                          emergencyType === t.value ? "selected" : ""
+                        }`}
+                        onClick={() => setEmergencyType(t.value)}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="row-2">
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="reporter-name">
+                      Your Name / ID *
+                    </label>
+                    <input
+                      id="reporter-name"
+                      className="input"
+                      placeholder="e.g., Arjun K."
+                      value={reporterName}
+                      onChange={(e) => setReporterName(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="contact-phone">
+                      Phone (optional)
+                    </label>
+                    <input
+                      id="contact-phone"
+                      className="input"
+                      placeholder="+91-98..."
+                      value={contactPhone}
+                      onChange={(e) => setContactPhone(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="row-2">
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="severity">
+                      Severity
+                    </label>
+                    <select
+                      id="severity"
+                      className="select"
+                      value={severity}
+                      onChange={(e) => setSeverity(e.target.value as Severity)}
+                    >
+                      <option value="critical">Critical (Life-Threatening)</option>
+                      <option value="high">High (Urgent Rescue)</option>
+                      <option value="medium">Medium (Need Shelter / Aid)</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="people-count">
+                      People Needing Help
+                    </label>
+                    <input
+                      id="people-count"
+                      type="number"
+                      min={1}
+                      max={500}
+                      className="input"
+                      value={peopleCount}
+                      onChange={(e) =>
+                        setPeopleCount(Math.max(1, Number(e.target.value) || 1))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: 6,
+                    }}
+                  >
+                    <span className="form-label" style={{ margin: 0 }}>
+                      GPS Location ({gpsStatus})
+                    </span>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+                      onClick={handleDetectGps}
+                    >
+                      <MapPin size={13} />
+                      Use My GPS
+                    </button>
+                  </div>
+                  <div className="row-2">
+                    <input
+                      aria-label="Latitude"
+                      className="input"
+                      type="number"
+                      step="0.000001"
+                      value={lat}
+                      onChange={(e) => setLat(Number(e.target.value))}
+                    />
+                    <input
+                      aria-label="Longitude"
+                      className="input"
+                      type="number"
+                      step="0.000001"
+                      value={lng}
+                      onChange={(e) => setLng(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label" htmlFor="notes">
+                    Situation / Landmark Notes
+                  </label>
+                  <textarea
+                    id="notes"
+                    rows={3}
+                    className="textarea"
+                    placeholder="e.g., 2nd floor trapped by floodwater, roof access clear"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                  />
+                </div>
+
+                {renderPhotoField(
+                  "sos-image",
+                  "Attach Scene / Injury Photo (Optional — auto-compressed for 1-bar)"
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="btn btn-danger sos-submit"
+                >
+                  <Send size={17} />
+                  {submitting
+                    ? "Sending / Queuing..."
+                    : effectiveOffline
+                      ? "Save SOS Offline (Auto-Sends on Signal)"
+                      : "Send Emergency SOS Now"}
+                </button>
+              </form>
+              )}
+
+              {(queuedItems.length > 0 || mySentIncidents.length > 0) && (
+                <div style={{ marginTop: 16 }}>
+                  <h3 style={{ fontSize: "0.9rem", margin: "0 0 8px" }}>
+                    Your SOS Status
+                  </h3>
+                  <div className="incident-table">
+                    {queuedItems.map((q) => (
+                      <div key={q.clientId} className="resource-card">
+                        <span className="tag high">QUEUED OFFLINE</span>{" "}
+                        <strong style={{ marginLeft: 6 }}>
+                          {q.payload.emergencyType.toUpperCase()}
+                        </strong>
+                        <div className="muted" style={{ marginTop: 4 }}>
+                          Waiting for signal · Saved at{" "}
+                          {new Date(q.queuedAt).toLocaleTimeString()}
+                        </div>
+                        {q.payload.imageData && (
+                          <img
+                            src={q.payload.imageData}
+                            alt="Queued SOS attachment"
+                            style={{
+                              marginTop: 8,
+                              width: "100%",
+                              maxHeight: 120,
+                              objectFit: "cover",
+                              borderRadius: 8,
+                              border: "1px solid var(--border)",
+                            }}
+                          />
+                        )}
+                      </div>
+                    ))}
+                    {mySentIncidents.map((inc) => (
+                      <div key={inc.id} className="resource-card">
+                        <span className="tag rescued">SENT TO RESPONDERS</span>{" "}
+                        <strong style={{ marginLeft: 6 }}>
+                          {inc.emergencyType.toUpperCase()} (#{inc.id})
+                        </strong>
+                        <div className="muted" style={{ marginTop: 4 }}>
+                          Received at {new Date(inc.syncedAt).toLocaleTimeString()}
+                        </div>
+                        {inc.imageData && (
+                          <img
+                            src={inc.imageData}
+                            alt="Sent SOS attachment"
+                            style={{
+                              marginTop: 8,
+                              width: "100%",
+                              maxHeight: 120,
+                              objectFit: "cover",
+                              borderRadius: 8,
+                              border: "1px solid var(--border)",
+                            }}
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <section className="card">
+              <div className="card-title">
+                <span>Nearest Shelters, Hospitals &amp; Safe Zones</span>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <select
+                    aria-label="Filter facility type"
+                    className="select"
+                    style={{
+                      width: "auto",
+                      padding: "5px 10px",
+                      fontSize: "0.82rem",
+                    }}
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                  >
+                    <option value="all">All Facilities</option>
+                    <option value="shelter">Shelters</option>
+                    <option value="hospital">Hospitals</option>
+                    <option value="fire_station">Fire Stations</option>
+                    <option value="rescue_hub">Rescue Hubs</option>
+                  </select>
+
+                  <select
+                    aria-label="Search radius"
+                    className="select"
+                    style={{
+                      width: "auto",
+                      padding: "5px 10px",
+                      fontSize: "0.82rem",
+                    }}
+                    value={radiusKm}
+                    onChange={(e) => setRadiusKm(Number(e.target.value))}
+                  >
+                    <option value={5}>Within 5 km</option>
+                    <option value={15}>Within 15 km</option>
+                    <option value={50}>Within 50 km</option>
+                    <option value={20000}>All Registered Stations</option>
+                  </select>
+                </div>
+              </div>
+
+              <p className="muted" style={{ marginTop: 0, marginBottom: 10 }}>
+                Tap anywhere on the map to update your location pin, or click any
+                shelter / hospital / fire station card below to highlight it on
+                the map.
+              </p>
+
+              <RescueMap
+                centerLat={lat}
+                centerLng={lng}
+                radiusKm={radiusKm}
+                resources={resources}
+                incidents={mySentIncidents}
+                queuedItems={queuedItems}
+                highlightedTarget={highlightedTarget}
+                onPickLocation={(pickedLat, pickedLng) => {
+                  setLat(pickedLat);
+                  setLng(pickedLng);
+                  setGpsStatus("Manual map pin set");
+                }}
+              />
+
+              <div className="resource-list">
+                {resources.map((res) => {
+                  const isSelected =
+                    highlightedTarget?.kind === "resource" &&
+                    highlightedTarget.id === res.id;
+                  return (
+                    <div
+                      key={res.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`resource-card clickable ${
+                        isSelected ? "selected" : ""
+                      }`}
+                      onClick={() =>
+                        setHighlightedTarget({
+                          kind: "resource",
+                          id: res.id,
+                          nonce: Date.now(),
+                        })
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setHighlightedTarget({
+                            kind: "resource",
+                            id: res.id,
+                            nonce: Date.now(),
+                          });
+                        }
+                      }}
+                    >
+                      <div className="resource-header">
+                        <span className={`tag ${res.category}`}>
+                          {res.category.replace("_", " ")}
+                        </span>
+                        <strong>{res.distanceKm ?? "?"} km</strong>
+                      </div>
+                      <div style={{ fontWeight: 700, fontSize: "0.92rem" }}>
+                        {res.name}
+                      </div>
+                      <div className="muted" style={{ margin: "4px 0" }}>
+                        {res.address}
+                      </div>
+                      <div
+                        className="muted"
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          marginTop: 6,
+                        }}
+                      >
+                        <span>
+                          Spots: {res.availableSpots}/{res.capacity}
+                        </span>
+                        <span style={{ color: isSelected ? "#7dd3fc" : undefined }}>
+                          {isSelected ? "Highlighted on Map" : `Tel: ${res.phone || "112"}`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {activeTab === "guides" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <section className="card">
+              <h2 className="card-title">
+                <span>
+                  <PhoneCall
+                    size={17}
+                    style={{ verticalAlign: "middle", marginRight: 6 }}
+                  />
+                  Emergency Helpline Numbers (Available Offline)
+                </span>
+              </h2>
+              <div className="resource-list">
+                {EMERGENCY_HELPLINES.map((h) => (
+                  <div key={h.number} className="resource-card">
+                    <div style={{ fontWeight: 700 }}>{h.label}</div>
+                    <div
+                      style={{
+                        fontSize: "1.4rem",
+                        fontWeight: 800,
+                        color: "#fca5a5",
+                        margin: "4px 0",
+                      }}
+                    >
+                      {h.number}
+                    </div>
+                    <div className="muted">{h.note}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="guides-grid">
+              {OFFLINE_EMERGENCY_GUIDES.map((guide) => (
+                <article key={guide.id} className="card">
+                  <span className="tag shelter">{guide.category}</span>
+                  <h3 style={{ margin: "8px 0 4px", fontSize: "1rem" }}>
+                    {guide.title}
+                  </h3>
+                  <ol>
+                    {guide.steps.map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
+                  </ol>
+                </article>
+              ))}
+            </section>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

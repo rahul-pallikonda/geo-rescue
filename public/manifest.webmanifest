@@ -1,0 +1,9 @@
+{
+  "name": "Geo Rescue — Emergency & Disaster Response",
+  "short_name": "Geo Rescue",
+  "description": "Low-signal resilient emergency SOS and spatial shelter finder",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#dc2626"
+}
