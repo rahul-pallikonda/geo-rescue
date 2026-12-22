@@ -12,6 +12,7 @@ import {
   MapPin,
   Mic,
   Navigation,
+  PhoneCall,
   Radio,
   RefreshCw,
   Trash2,
@@ -32,6 +33,7 @@ import {
   playAlertTone,
 } from "@/lib/notifications";
 import { formatAudioDuration, isSafeAudioDataUrl } from "@/lib/media";
+import { getCallablePhoneHref } from "@/lib/phone";
 import {
   IncidentStatus,
   RescueResource,
@@ -422,6 +424,7 @@ export default function ResponderPortal({
   );
 
   function renderIncidentCard(inc: SosIncident, allowNavigate = true) {
+    const telHref = getCallablePhoneHref(inc.contactPhone);
     return (
       <div key={inc.id} className="resource-card">
         <div
@@ -491,7 +494,16 @@ export default function ResponderPortal({
         </div>
         <div className="muted" style={{ marginTop: 4 }}>
           GPS: {inc.lat.toFixed(5)}, {inc.lng.toFixed(5)} · Tel:{" "}
-          {inc.contactPhone || "N/A"}
+          {telHref ? (
+            <a
+              href={telHref}
+              style={{ color: "#6ee7b7", fontWeight: 600, textDecoration: "underline" }}
+            >
+              {inc.contactPhone.trim()}
+            </a>
+          ) : (
+            inc.contactPhone || "N/A"
+          )}
         </div>
         {inc.assignedUnit && (
           <div className="muted" style={{ marginTop: 2 }}>
@@ -562,6 +574,16 @@ export default function ResponderPortal({
         )}
 
         <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+          {telHref && (
+            <a
+              href={telHref}
+              className="btn btn-success"
+              style={{ textDecoration: "none" }}
+            >
+              <PhoneCall size={15} />
+              Call {inc.contactPhone.trim()}
+            </a>
+          )}
           {inc.status === "pending" && (
             <button
               type="button"
@@ -825,6 +847,21 @@ export default function ResponderPortal({
                   {latestRoleAlert.lng.toFixed(4)}
                 </div>
                 <div style={{ display: "flex", gap: 6 }}>
+                  {(() => {
+                    const alertTelHref = getCallablePhoneHref(
+                      latestRoleAlert.contactPhone
+                    );
+                    return alertTelHref ? (
+                      <a
+                        href={alertTelHref}
+                        className="btn btn-success"
+                        style={{ textDecoration: "none" }}
+                      >
+                        <PhoneCall size={14} />
+                        Call Victim
+                      </a>
+                    ) : null;
+                  })()}
                   <button
                     type="button"
                     className="btn btn-danger"

@@ -320,7 +320,9 @@ async function startServer() {
     const created = await createIncident({
       clientId: String(body.clientId),
       reporterName: String(body.reporterName),
-      contactPhone: body.contactPhone ? String(body.contactPhone) : "",
+      contactPhone: body.contactPhone
+        ? String(body.contactPhone).trim().slice(0, 40)
+        : "",
       emergencyType,
       severity,
       peopleCount: Math.max(1, Number(body.peopleCount) || 1),

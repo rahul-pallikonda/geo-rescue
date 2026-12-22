@@ -1070,6 +1070,20 @@ export default function VictimPortal() {
                     </div>
                   </div>
 
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="contact-phone-quick">
+                      Phone Number (Optional — lets responders call you)
+                    </label>
+                    <input
+                      id="contact-phone-quick"
+                      type="tel"
+                      className="input"
+                      placeholder="+91-98..."
+                      value={contactPhone}
+                      onChange={(e) => setContactPhone(e.target.value)}
+                    />
+                  </div>
+
                   {renderPhotoField(
                     "sos-image-quick",
                     "Optional Photo (Auto-compressed for low signal)"
@@ -1137,6 +1151,7 @@ export default function VictimPortal() {
                     </label>
                     <input
                       id="contact-phone"
+                      type="tel"
                       className="input"
                       placeholder="+91-98..."
                       value={contactPhone}
