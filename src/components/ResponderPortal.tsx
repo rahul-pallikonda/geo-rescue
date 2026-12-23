@@ -34,6 +34,7 @@ import {
 } from "@/lib/notifications";
 import { formatAudioDuration, isSafeAudioDataUrl } from "@/lib/media";
 import { getCallablePhoneHref } from "@/lib/phone";
+import { acquireAccuratePosition } from "@/lib/geolocation";
 import {
   IncidentStatus,
   RescueResource,
@@ -194,33 +195,43 @@ export default function ResponderPortal({
     [responderLiveCoords, responder.lat, responder.lng, responder.role, soundEnabled, onLogout]
   );
 
-  const requestResponderGps = useCallback(() => {
+  const requestResponderGps = useCallback(async () => {
     if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
       setGpsPermission("unsupported");
       setGpsStatus("Geolocation unsupported — click map to set station pin");
       return;
     }
-    setGpsStatus("Requesting map location permission...");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const freshLat = Number(pos.coords.latitude.toFixed(6));
-        const freshLng = Number(pos.coords.longitude.toFixed(6));
-        setGpsPermission("granted");
-        setCenterLat(freshLat);
-        setCenterLng(freshLng);
-        setResponderLiveCoords({ lat: freshLat, lng: freshLng });
-        setGpsStatus(`Map GPS active (±${Math.round(pos.coords.accuracy)}m)`);
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          setGpsPermission("denied");
-          setGpsStatus("Location permission denied — allow in browser or click map");
-        } else {
-          setGpsStatus(`GPS unavailable (${err.message}) — click map to set pin`);
-        }
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30_000 }
-    );
+    setGpsStatus("Acquiring high-accuracy GPS...");
+    try {
+      const fix = await acquireAccuratePosition({
+        maxWaitMs: 10_000,
+        desiredAccuracyMeters: 50,
+        refineWindowMs: 3_500,
+        onProgress: (partial) => {
+          setCenterLat(partial.lat);
+          setCenterLng(partial.lng);
+          setResponderLiveCoords({ lat: partial.lat, lng: partial.lng });
+          setGpsStatus(`Refining Map GPS (±${partial.accuracyMeters}m)...`);
+        },
+      });
+      setGpsPermission("granted");
+      setCenterLat(fix.lat);
+      setCenterLng(fix.lng);
+      setResponderLiveCoords({ lat: fix.lat, lng: fix.lng });
+      setGpsStatus(
+        fix.isCoarse
+          ? `Coarse network fix (±${fix.accuracyMeters}m) — click map to adjust`
+          : `Map GPS active (±${fix.accuracyMeters}m)`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "GPS unavailable";
+      if (/denied/i.test(msg)) {
+        setGpsPermission("denied");
+        setGpsStatus("Location permission denied — allow in browser or click map");
+      } else {
+        setGpsStatus(`GPS unavailable (${msg}) — click map to set pin`);
+      }
+    }
   }, []);
 
   useEffect(() => {

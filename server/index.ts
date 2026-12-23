@@ -148,6 +148,53 @@ async function startServer() {
     res.json(data);
   });
 
+  app.get("/api/geocode", async (req, res) => {
+    const query = String(req.query.q ?? "").trim();
+    if (query.length < 2 || query.length > 120) {
+      res.status(400).json({ error: "Search query must be 2–120 characters." });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=${encodeURIComponent(query)}`;
+      const upstream = await fetch(url, {
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "GeoRescue/0.2 (emergency-response-portal)",
+        },
+        signal: controller.signal,
+      });
+      if (!upstream.ok) {
+        res.status(502).json({ results: [], error: "Location search service unavailable." });
+        return;
+      }
+      const raw = (await upstream.json()) as Array<{
+        display_name?: string;
+        lat?: string;
+        lon?: string;
+      }>;
+      const results = raw
+        .map((item) => ({
+          label: String(item.display_name ?? ""),
+          lat: Number(item.lat),
+          lng: Number(item.lon),
+        }))
+        .filter(
+          (item) =>
+            item.label.length > 0 &&
+            Number.isFinite(item.lat) &&
+            Number.isFinite(item.lng)
+        );
+      res.json({ results });
+    } catch {
+      res.status(502).json({ results: [], error: "Could not reach location search service." });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   app.post("/api/responder/login", async (req, res) => {
     const body = req.body as { badgeCode?: string; password?: string };
     if (!body?.badgeCode || !body?.password) {

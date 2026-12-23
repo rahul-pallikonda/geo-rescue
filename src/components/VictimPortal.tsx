@@ -5,14 +5,17 @@ import {
   AlertTriangle,
   BookOpen,
   Camera,
+  Compass,
   Database,
   MapPin,
   Mic,
   PhoneCall,
   Radio,
   RefreshCw,
+  Search,
   Send,
   ShieldAlert,
+  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -47,8 +50,9 @@ import {
   isSafeAudioDataUrl,
   readBlobAsDataUrl,
 } from "@/lib/media";
+import { GeoFix, acquireAccuratePosition } from "@/lib/geolocation";
 
-type VictimTab = "sos" | "map" | "guides";
+type VictimTab = "sos" | "map" | "guides" | "features";
 
 const EMERGENCY_TYPES: Array<{ value: EmergencyType; label: string }> = [
   { value: "medical", label: "Medical" },
@@ -58,6 +62,81 @@ const EMERGENCY_TYPES: Array<{ value: EmergencyType; label: string }> = [
   { value: "stranded", label: "Stranded" },
   { value: "other", label: "Other" },
 ];
+
+const APP_FEATURES = [
+  {
+    id: "low-signal",
+    title: "Works at 0–1 Bar & Offline Auto-Sync",
+    badge: "Offline Queue",
+    tagClass: "high",
+    icon: WifiOff,
+    description:
+      "If your mobile signal drops or times out, Geo Rescue stores your SOS alert, GPS location, photo, and voice message safely on your device (IndexedDB) and automatically sends it the moment signal returns.",
+  },
+  {
+    id: "instant-sos",
+    title: "1-Tap Instant SOS & Detailed Reporting",
+    badge: "Fast SOS",
+    tagClass: "critical",
+    icon: Send,
+    description:
+      "Send an emergency alert in one tap using your live GPS coordinates, or switch to Add Details to specify emergency type, severity, number of people, and landmark notes.",
+  },
+  {
+    id: "voice-note",
+    title: "Victim Voice Message (Up to 45s)",
+    badge: "Low-Bitrate Audio",
+    tagClass: "hospital",
+    icon: Mic,
+    description:
+      "Record a live voice note with your phone microphone—or upload an audio clip—compressed for low-signal connections so responders can hear your exact situation immediately.",
+  },
+  {
+    id: "photo",
+    title: "Auto-Compressed Scene & Injury Photo",
+    badge: "Low-Signal Media",
+    tagClass: "shelter",
+    icon: Camera,
+    description:
+      "Take a camera photo or pick one from your gallery. Geo Rescue automatically resizes and compresses the image on your device so it transmits smoothly over weak networks.",
+  },
+  {
+    id: "callback",
+    title: "1-Tap Responder Callback",
+    badge: "Direct Call",
+    tagClass: "rescued",
+    icon: PhoneCall,
+    description:
+      "Enter your phone number in either Instant SOS or Add Details and responders receive a direct Call Victim button on both their dispatch cards and live map pins.",
+  },
+  {
+    id: "spatial-map",
+    title: "Nearest Shelters, Hospitals & Map Pin",
+    badge: "Spatial Search",
+    tagClass: "rescue_hub",
+    icon: MapPin,
+    description:
+      "Find the closest shelters, hospitals, fire stations, and rescue hubs ranked by distance, cached for offline viewing. Tap anywhere on the map to adjust your SOS pin manually.",
+  },
+  {
+    id: "offline-guides",
+    title: "Offline Survival Guides & Helplines",
+    badge: "Always Ready",
+    tagClass: "medium",
+    icon: BookOpen,
+    description:
+      "Access essential first-aid steps for floods, fires, earthquakes, and medical emergencies along with national emergency helpline numbers even with zero internet access.",
+  },
+  {
+    id: "responder-room",
+    title: "Live Responder Control Room & Routing",
+    badge: "Dispatch Portal",
+    tagClass: "fire_station",
+    icon: Compass,
+    description:
+      "Responders receive role-matched alerts, blinking live SOS beacons, turn-by-turn navigation routes, audio/photo attachments, and Pending → Dispatched → Rescued status tracking.",
+  },
+] as const;
 
 async function compressEmergencyImage(file: File): Promise<string> {
   const objectUrl = URL.createObjectURL(file);
@@ -102,7 +181,21 @@ export default function VictimPortal() {
   const [lng, setLng] = useState(78.4867);
   const [radiusKm, setRadiusKm] = useState(15);
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [gpsStatus, setGpsStatus] = useState("Ready (tap GPS or map)");
+  const [gpsStatus, setGpsStatus] = useState("Detecting GPS...");
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
+  const [locationSource, setLocationSource] = useState<
+    "default" | "gps" | "manual" | "search"
+  >("default");
+  const locationSourceRef = useRef<"default" | "gps" | "manual" | "search">(
+    "default"
+  );
+  const lastGpsFixRef = useRef<GeoFix | null>(null);
+  const gpsRequestIdRef = useRef(0);
+  const [areaQuery, setAreaQuery] = useState("");
+  const [areaResults, setAreaResults] = useState<
+    Array<{ label: string; lat: number; lng: number }>
+  >([]);
+  const [searchingArea, setSearchingArea] = useState(false);
   const [sosMode, setSosMode] = useState<"quick" | "detailed">("quick");
 
   // SOS form state
@@ -330,46 +423,147 @@ export default function VictimPortal() {
     return () => clearInterval(id);
   }, [effectiveOffline, queuedItems.length, handleSyncQueue]);
 
-  function handleDetectGps() {
-    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
-      setGpsStatus("Geolocation unsupported — click map to set pin");
-      return;
+  const applyGpsFix = useCallback((fix: GeoFix, isProgress = false) => {
+    setLat(fix.lat);
+    setLng(fix.lng);
+    setGpsAccuracyMeters(fix.accuracyMeters);
+    locationSourceRef.current = "gps";
+    setLocationSource("gps");
+    lastGpsFixRef.current = fix;
+    if (isProgress && fix.isCoarse) {
+      setGpsStatus(`Refining GPS (±${fix.accuracyMeters}m)...`);
+    } else if (fix.isCoarse) {
+      setGpsStatus(
+        `Coarse network fix (±${fix.accuracyMeters}m) — verify pin or search area`
+      );
+    } else {
+      setGpsStatus(`GPS locked (±${fix.accuracyMeters}m)`);
     }
-    setGpsStatus("Acquiring GPS coordinates...");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLat(Number(pos.coords.latitude.toFixed(6)));
-        setLng(Number(pos.coords.longitude.toFixed(6)));
-        setGpsStatus(`GPS locked (±${Math.round(pos.coords.accuracy)}m)`);
-      },
-      (err) => {
-        setGpsStatus(`GPS unavailable (${err.message}) — tap map to set pin`);
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30_000 }
-    );
+  }, []);
+
+  const runGpsDetection = useCallback(
+    async (isBackground = false) => {
+      if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+        setGpsStatus("Geolocation unsupported — search area or tap map");
+        return null;
+      }
+      const reqId = ++gpsRequestIdRef.current;
+      if (!isBackground) {
+        locationSourceRef.current = "gps";
+        setLocationSource("gps");
+      }
+      setGpsStatus("Acquiring high-accuracy GPS...");
+      try {
+        const fix = await acquireAccuratePosition({
+          maxWaitMs: 10_000,
+          desiredAccuracyMeters: 50,
+          refineWindowMs: 3_500,
+          onProgress: (partial) => {
+            if (reqId !== gpsRequestIdRef.current) return;
+            if (
+              isBackground &&
+              (locationSourceRef.current === "manual" ||
+                locationSourceRef.current === "search")
+            ) {
+              return;
+            }
+            applyGpsFix(partial, true);
+          },
+        });
+        if (reqId !== gpsRequestIdRef.current) return null;
+        if (
+          isBackground &&
+          (locationSourceRef.current === "manual" ||
+            locationSourceRef.current === "search")
+        ) {
+          return null;
+        }
+        applyGpsFix(fix, false);
+        return fix;
+      } catch (err) {
+        if (reqId !== gpsRequestIdRef.current) return null;
+        if (
+          isBackground &&
+          (locationSourceRef.current === "manual" ||
+            locationSourceRef.current === "search")
+        ) {
+          return null;
+        }
+        const msg = err instanceof Error ? err.message : "GPS unavailable";
+        setGpsStatus(`GPS unavailable (${msg}) — search area or tap map`);
+        return null;
+      }
+    },
+    [applyGpsFix]
+  );
+
+  function handleDetectGps() {
+    void runGpsDetection(false);
   }
 
-  function resolveBestCoords(): Promise<{ targetLat: number; targetLng: number }> {
-    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
-      return Promise.resolve({ targetLat: lat, targetLng: lng });
+  async function resolveBestCoords(): Promise<{ targetLat: number; targetLng: number }> {
+    if (
+      locationSourceRef.current === "manual" ||
+      locationSourceRef.current === "search"
+    ) {
+      return { targetLat: lat, targetLng: lng };
     }
-    return new Promise((resolve) => {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const freshLat = Number(pos.coords.latitude.toFixed(6));
-          const freshLng = Number(pos.coords.longitude.toFixed(6));
-          setLat(freshLat);
-          setLng(freshLng);
-          setGpsStatus(`GPS locked (±${Math.round(pos.coords.accuracy)}m)`);
-          resolve({ targetLat: freshLat, targetLng: freshLng });
-        },
-        () => {
-          resolve({ targetLat: lat, targetLng: lng });
-        },
-        { enableHighAccuracy: true, timeout: 3500, maximumAge: 30_000 }
-      );
-    });
+    const recent = lastGpsFixRef.current;
+    if (recent && !recent.isCoarse && Date.now() - recent.timestamp < 20_000) {
+      return { targetLat: recent.lat, targetLng: recent.lng };
+    }
+    const fix = await runGpsDetection(false);
+    if (fix) {
+      return { targetLat: fix.lat, targetLng: fix.lng };
+    }
+    return { targetLat: lat, targetLng: lng };
   }
+
+  async function handleSearchArea(e?: React.FormEvent) {
+    e?.preventDefault();
+    const q = areaQuery.trim();
+    if (q.length < 2) return;
+    if (effectiveOffline) {
+      setBannerMessage({
+        text: "Area search needs signal. Use Refresh GPS or tap directly on the map.",
+        tone: "warning",
+      });
+      return;
+    }
+    setSearchingArea(true);
+    try {
+      const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
+      if (!res.ok) {
+        setBannerMessage({
+          text: "Could not find that location. Try a nearby town/city or tap the map.",
+          tone: "warning",
+        });
+        return;
+      }
+      const data = (await res.json()) as {
+        results?: Array<{ label: string; lat: number; lng: number }>;
+      };
+      const items = data.results ?? [];
+      setAreaResults(items);
+      if (items.length === 0) {
+        setBannerMessage({
+          text: `No map results for "${q}". Try adding district/city or tap the map directly.`,
+          tone: "warning",
+        });
+      }
+    } catch {
+      setBannerMessage({
+        text: "Area search unavailable right now. Tap the map to set your exact pin.",
+        tone: "warning",
+      });
+    } finally {
+      setSearchingArea(false);
+    }
+  }
+
+  useEffect(() => {
+    void runGpsDetection(true);
+  }, [runGpsDetection]);
 
   async function submitSosPayload(fields: {
     reporterName: string;
@@ -475,6 +669,10 @@ export default function VictimPortal() {
 
     setSubmitting(true);
     try {
+      const coords =
+        locationSourceRef.current === "default"
+          ? await resolveBestCoords()
+          : { targetLat: lat, targetLng: lng };
       await submitSosPayload({
         reporterName: reporterName.trim(),
         contactPhone: contactPhone.trim(),
@@ -482,8 +680,8 @@ export default function VictimPortal() {
         severity,
         peopleCount,
         notes: notes.trim(),
-        targetLat: lat,
-        targetLng: lng,
+        targetLat: coords.targetLat,
+        targetLng: coords.targetLng,
       });
     } finally {
       setSubmitting(false);
@@ -981,6 +1179,15 @@ export default function VictimPortal() {
           <BookOpen size={17} />
           <span>Guides &amp; Helplines</span>
         </button>
+
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "features" ? "active" : ""}`}
+          onClick={() => setActiveTab("features")}
+        >
+          <Sparkles size={17} />
+          <span>Features</span>
+        </button>
       </nav>
 
       <main className="main-content">
@@ -1086,14 +1293,33 @@ export default function VictimPortal() {
                         </button>
                         <button
                           type="button"
-                          className="btn mobile-only-btn"
+                          className="btn"
                           style={{ padding: "4px 10px", fontSize: "0.78rem" }}
                           onClick={() => setActiveTab("map")}
                         >
-                          Pick on Map
+                          <Search size={13} />
+                          Search / Pin on Map
                         </button>
                       </div>
                     </div>
+                    {(locationSource === "default" ||
+                      (gpsAccuracyMeters !== null && gpsAccuracyMeters > 500)) && (
+                      <div
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: 10,
+                          border: "1px solid rgba(245, 158, 11, 0.45)",
+                          background: "rgba(245, 158, 11, 0.12)",
+                          color: "#fde68a",
+                          fontSize: "0.8rem",
+                          marginBottom: 8,
+                        }}
+                      >
+                        {locationSource === "default"
+                          ? "GPS is not locked yet — tap Refresh GPS (allow location access) or Search / Pin on Map to set your exact village/area."
+                          : `Browser returned a coarse network/IP location (±${gpsAccuracyMeters}m), which may show the nearest city hub instead of your village. Step outdoors for GPS or tap Search / Pin on Map.`}
+                      </div>
+                    )}
                   </div>
 
                   <div className="form-group">
@@ -1232,15 +1458,26 @@ export default function VictimPortal() {
                     <span className="form-label" style={{ margin: 0 }}>
                       GPS Location ({gpsStatus})
                     </span>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ padding: "4px 10px", fontSize: "0.78rem" }}
-                      onClick={handleDetectGps}
-                    >
-                      <MapPin size={13} />
-                      Use My GPS
-                    </button>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+                        onClick={handleDetectGps}
+                      >
+                        <MapPin size={13} />
+                        Use My GPS
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+                        onClick={() => setActiveTab("map")}
+                      >
+                        <Search size={13} />
+                        Search / Pin
+                      </button>
+                    </div>
                   </div>
                   <div className="row-2">
                     <input
@@ -1249,7 +1486,13 @@ export default function VictimPortal() {
                       type="number"
                       step="0.000001"
                       value={lat}
-                      onChange={(e) => setLat(Number(e.target.value))}
+                      onChange={(e) => {
+                        locationSourceRef.current = "manual";
+                        setLocationSource("manual");
+                        setGpsAccuracyMeters(null);
+                        setGpsStatus("Manual coordinates entered");
+                        setLat(Number(e.target.value));
+                      }}
                     />
                     <input
                       aria-label="Longitude"
@@ -1257,7 +1500,13 @@ export default function VictimPortal() {
                       type="number"
                       step="0.000001"
                       value={lng}
-                      onChange={(e) => setLng(Number(e.target.value))}
+                      onChange={(e) => {
+                        locationSourceRef.current = "manual";
+                        setLocationSource("manual");
+                        setGpsAccuracyMeters(null);
+                        setGpsStatus("Manual coordinates entered");
+                        setLng(Number(e.target.value));
+                      }}
                     />
                   </div>
                 </div>
@@ -1437,10 +1686,76 @@ export default function VictimPortal() {
               </div>
 
               <p className="muted" style={{ marginTop: 0, marginBottom: 10 }}>
-                Tap anywhere on the map to update your location pin, or click any
-                shelter / hospital / fire station card below to highlight it on
-                the map.
+                Search your village/area (e.g., Magalpalle) or tap anywhere on
+                the map to set your exact SOS pin.
               </p>
+
+              <form
+                onSubmit={handleSearchArea}
+                style={{
+                  display: "flex",
+                  gap: 8,
+                  marginBottom: 10,
+                  flexWrap: "wrap",
+                }}
+              >
+                <input
+                  aria-label="Search village, area, or landmark"
+                  className="input"
+                  style={{ flex: "1 1 200px" }}
+                  placeholder="Search area/village (e.g., Magalpalle, Ibrahimpatnam)"
+                  value={areaQuery}
+                  onChange={(e) => setAreaQuery(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="btn"
+                  disabled={searchingArea || areaQuery.trim().length < 2}
+                >
+                  <Search size={15} />
+                  {searchingArea ? "Searching..." : "Find Place"}
+                </button>
+              </form>
+
+              {areaResults.length > 0 && (
+                <div
+                  className="incident-table"
+                  style={{ marginBottom: 10, gap: 6 }}
+                >
+                  {areaResults.map((place, idx) => (
+                    <button
+                      key={`${place.lat}-${place.lng}-${idx}`}
+                      type="button"
+                      className="resource-card clickable"
+                      style={{ textAlign: "left", padding: "9px 12px" }}
+                      onClick={() => {
+                        gpsRequestIdRef.current++;
+                        locationSourceRef.current = "search";
+                        setLocationSource("search");
+                        setGpsAccuracyMeters(null);
+                        setLat(Number(place.lat.toFixed(6)));
+                        setLng(Number(place.lng.toFixed(6)));
+                        setGpsStatus(
+                          `Pinned: ${place.label.split(",")[0]}`
+                        );
+                        setAreaResults([]);
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, fontSize: "0.86rem" }}>
+                        <MapPin
+                          size={13}
+                          style={{ verticalAlign: "middle", marginRight: 5 }}
+                        />
+                        {place.label}
+                      </div>
+                      <div className="muted" style={{ fontSize: "0.75rem" }}>
+                        {place.lat.toFixed(5)}, {place.lng.toFixed(5)} — Tap to
+                        set SOS pin here
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <RescueMap
                 centerLat={lat}
@@ -1450,7 +1765,20 @@ export default function VictimPortal() {
                 incidents={mySentIncidents}
                 queuedItems={queuedItems}
                 highlightedTarget={highlightedTarget}
+                locationLabel={
+                  locationSource === "manual"
+                    ? "Your Manual Map Pin"
+                    : locationSource === "search"
+                      ? gpsStatus
+                      : gpsAccuracyMeters !== null
+                        ? `Your GPS (±${gpsAccuracyMeters}m)`
+                        : "Default Area Pin (Tap GPS or Map)"
+                }
                 onPickLocation={(pickedLat, pickedLng) => {
+                  gpsRequestIdRef.current++;
+                  locationSourceRef.current = "manual";
+                  setLocationSource("manual");
+                  setGpsAccuracyMeters(null);
                   setLat(pickedLat);
                   setLng(pickedLng);
                   setGpsStatus("Manual map pin set");
@@ -1569,6 +1897,73 @@ export default function VictimPortal() {
                   </ol>
                 </article>
               ))}
+            </section>
+          </div>
+        )}
+
+        {activeTab === "features" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <section className="card">
+              <div className="card-title">
+                <span>
+                  <Sparkles
+                    size={17}
+                    style={{ verticalAlign: "middle", marginRight: 6 }}
+                  />
+                  Geo Rescue App Features
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => setActiveTab("sos")}
+                >
+                  <Send size={15} />
+                  Open Send SOS
+                </button>
+              </div>
+              <p className="muted" style={{ marginTop: 0, marginBottom: 14 }}>
+                Built for disasters and weak-signal zones — send SOS alerts with
+                GPS, voice notes, compressed photos, and callback numbers even
+                when mobile coverage drops to 0–1 bar.
+              </p>
+
+              <div className="resource-list" style={{ marginTop: 0 }}>
+                {APP_FEATURES.map((feat) => {
+                  const Icon = feat.icon;
+                  return (
+                    <article key={feat.id} className="resource-card">
+                      <div className="resource-header">
+                        <span
+                          className={`tag ${feat.tagClass}`}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                          }}
+                        >
+                          <Icon size={12} />
+                          {feat.badge}
+                        </span>
+                      </div>
+                      <h3
+                        style={{
+                          margin: "4px 0 6px",
+                          fontSize: "0.96rem",
+                          fontWeight: 700,
+                        }}
+                      >
+                        {feat.title}
+                      </h3>
+                      <p
+                        className="muted"
+                        style={{ margin: 0, lineHeight: 1.5 }}
+                      >
+                        {feat.description}
+                      </p>
+                    </article>
+                  );
+                })}
+              </div>
             </section>
           </div>
         )}
