@@ -573,7 +573,10 @@ export default function ResponderPortal({
           </div>
         )}
 
-        <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+        <div
+          className="incident-actions"
+          style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}
+        >
           {telHref && (
             <a
               href={telHref}
@@ -746,8 +749,8 @@ export default function ResponderPortal({
           className={`tab-btn ${activeTab === "dispatch" ? "active" : ""}`}
           onClick={() => setActiveTab("dispatch")}
         >
-          <Compass size={16} />
-          Active Dispatch &amp; Map
+          <Compass size={17} />
+          <span>Dispatch</span>
           {stats.pending + stats.dispatched > 0 && (
             <span className="badge-count">
               {stats.pending + stats.dispatched}
@@ -760,7 +763,8 @@ export default function ResponderPortal({
           className={`tab-btn ${activeTab === "pending" ? "active" : ""}`}
           onClick={() => setActiveTab("pending")}
         >
-          Pending
+          <BellRing size={17} />
+          <span>Pending</span>
           {stats.pending > 0 && (
             <span className="badge-count">{stats.pending}</span>
           )}
@@ -771,7 +775,8 @@ export default function ResponderPortal({
           className={`tab-btn ${activeTab === "dispatched" ? "active" : ""}`}
           onClick={() => setActiveTab("dispatched")}
         >
-          Dispatched
+          <Navigation size={17} />
+          <span>Dispatched</span>
           {stats.dispatched > 0 && (
             <span className="badge-count" style={{ background: "#d97706" }}>
               {stats.dispatched}
@@ -784,8 +789,8 @@ export default function ResponderPortal({
           className={`tab-btn ${activeTab === "rescued" ? "active" : ""}`}
           onClick={() => setActiveTab("rescued")}
         >
-          <CheckCircle2 size={16} />
-          Rescued Victims
+          <CheckCircle2 size={17} />
+          <span>Rescued</span>
           {stats.rescued > 0 && (
             <span className="badge-count" style={{ background: "#059669" }}>
               {stats.rescued}
@@ -798,8 +803,8 @@ export default function ResponderPortal({
           className={`tab-btn ${activeTab === "database" ? "active" : ""}`}
           onClick={() => setActiveTab("database")}
         >
-          <Database size={16} />
-          PostgreSQL + PostGIS Setup
+          <Database size={17} />
+          <span>DB Setup</span>
         </button>
       </nav>
 
@@ -945,7 +950,7 @@ export default function ResponderPortal({
               </div>
             )}
 
-            <div className="resource-list" style={{ marginTop: 0 }}>
+            <div className="stats-grid">
               <button
                 type="button"
                 className="resource-card"

@@ -4,6 +4,6 @@
   "description": "Low-signal resilient emergency SOS and spatial shelter finder",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b1120",
-  "theme_color": "#dc2626"
+  "background_color": "#090e1a",
+  "theme_color": "#090e1a"
 }

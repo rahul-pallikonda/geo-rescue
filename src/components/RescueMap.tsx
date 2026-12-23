@@ -114,7 +114,16 @@ export default function RescueMap({
     lastRouteKeyRef.current = "";
     lastHighlightKeyRef.current = "";
 
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
+        map.invalidateSize();
+      });
+      resizeObserver.observe(containerRef.current);
+    }
+
     return () => {
+      resizeObserver?.disconnect();
       map.remove();
       mapRef.current = null;
       baseLayerRef.current = null;

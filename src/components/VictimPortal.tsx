@@ -48,7 +48,7 @@ import {
   readBlobAsDataUrl,
 } from "@/lib/media";
 
-type VictimTab = "sos" | "guides";
+type VictimTab = "sos" | "map" | "guides";
 
 const EMERGENCY_TYPES: Array<{ value: EmergencyType; label: string }> = [
   { value: "medical", label: "Medical" },
@@ -720,6 +720,7 @@ export default function VictimPortal() {
           {labelText}
         </label>
         <div
+          className="media-action-row"
           style={{
             display: "flex",
             gap: 8,
@@ -834,6 +835,7 @@ export default function VictimPortal() {
           {labelText}
         </label>
         <div
+          className="media-action-row"
           style={{
             display: "flex",
             gap: 8,
@@ -958,8 +960,17 @@ export default function VictimPortal() {
           className={`tab-btn ${activeTab === "sos" ? "active" : ""}`}
           onClick={() => setActiveTab("sos")}
         >
-          <AlertTriangle size={16} />
-          Request SOS &amp; Nearby Help
+          <AlertTriangle size={17} />
+          <span>Send SOS</span>
+        </button>
+
+        <button
+          type="button"
+          className={`tab-btn mobile-only-tab ${activeTab === "map" ? "active" : ""}`}
+          onClick={() => setActiveTab("map")}
+        >
+          <MapPin size={17} />
+          <span>Map &amp; Shelters</span>
         </button>
 
         <button
@@ -967,8 +978,8 @@ export default function VictimPortal() {
           className={`tab-btn ${activeTab === "guides" ? "active" : ""}`}
           onClick={() => setActiveTab("guides")}
         >
-          <BookOpen size={16} />
-          Offline Guides &amp; Helplines
+          <BookOpen size={17} />
+          <span>Guides &amp; Helplines</span>
         </button>
       </nav>
 
@@ -1013,9 +1024,12 @@ export default function VictimPortal() {
           </div>
         )}
 
-        {activeTab === "sos" && (
-          <div className="grid-main">
-            <section className="card">
+        {(activeTab === "sos" || activeTab === "map") && (
+          <div
+            className="grid-main"
+            data-mobile-tab={activeTab === "map" ? "map" : "sos"}
+          >
+            <section className="card victim-pane-sos">
               <div className="card-title">
                 <span>Send Emergency SOS</span>
                 <div style={{ display: "flex", gap: 6 }}>
@@ -1052,21 +1066,33 @@ export default function VictimPortal() {
                         display: "flex",
                         justifyContent: "space-between",
                         alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
                         marginBottom: 8,
                       }}
                     >
                       <span className="form-label" style={{ margin: 0 }}>
                         Present Location ({gpsStatus})
                       </span>
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ padding: "4px 10px", fontSize: "0.78rem" }}
-                        onClick={handleDetectGps}
-                      >
-                        <MapPin size={13} />
-                        Refresh GPS
-                      </button>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+                          onClick={handleDetectGps}
+                        >
+                          <MapPin size={13} />
+                          Refresh GPS
+                        </button>
+                        <button
+                          type="button"
+                          className="btn mobile-only-btn"
+                          style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+                          onClick={() => setActiveTab("map")}
+                        >
+                          Pick on Map
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1369,7 +1395,7 @@ export default function VictimPortal() {
               )}
             </section>
 
-            <section className="card">
+            <section className="card victim-pane-map">
               <div className="card-title">
                 <span>Nearest Shelters, Hospitals &amp; Safe Zones</span>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
