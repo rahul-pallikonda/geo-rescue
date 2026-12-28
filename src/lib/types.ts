@@ -42,6 +42,13 @@ export interface SosIncident {
   imageData?: string;
   voiceData?: string;
   voiceDurationSec?: number;
+  victimId?: string;
+  victimHeight?: string;
+  victimWeight?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  bloodGroup?: string;
+  medicalNotes?: string;
   lat: number;
   lng: number;
   status: IncidentStatus;
@@ -63,6 +70,13 @@ export interface CreateSosInput {
   imageData?: string;
   voiceData?: string;
   voiceDurationSec?: number;
+  victimId?: string;
+  victimHeight?: string;
+  victimWeight?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  bloodGroup?: string;
+  medicalNotes?: string;
   lat: number;
   lng: number;
   queuedOffline?: boolean;
@@ -90,4 +104,29 @@ export interface ResponderProfile {
   lat: number;
   lng: number;
   distanceKm?: number;
+}
+
+export interface VictimProfile {
+  id: string;
+  loginId: string;
+  fullName: string;
+  phone: string;
+  height: string;
+  weight: string;
+  emergencyContactName: string;
+  emergencyContactPhone: string;
+  bloodGroup: string;
+  medicalNotes: string;
+  updatedAt: string;
+}
+
+export interface VictimProfileUpdateInput {
+  fullName: string;
+  phone?: string;
+  height?: string;
+  weight?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  bloodGroup?: string;
+  medicalNotes?: string;
 }

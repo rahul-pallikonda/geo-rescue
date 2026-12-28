@@ -1,5 +1,10 @@
-const CACHE_NAME = "geo-rescue-static-v1";
-const APP_SHELL = ["/", "/manifest.webmanifest"];
+const CACHE_NAME = "geo-rescue-static-v2";
+const APP_SHELL = [
+  "/",
+  "/manifest.webmanifest",
+  "/geo-rescue-icon.png",
+  "/geo-rescue-logo.jpg",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

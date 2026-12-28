@@ -14,21 +14,24 @@ import {
   RefreshCw,
   Search,
   Send,
-  ShieldAlert,
   Sparkles,
   Square,
   Trash2,
   Upload,
+  UserCheck,
+  UserPlus,
   Wifi,
   WifiOff,
 } from "lucide-react";
 import RescueMap, { MapHighlightTarget } from "./RescueMap";
+import VictimProfilePanel from "./VictimProfilePanel";
 import {
   EmergencyType,
   RescueResource,
   Severity,
   SosIncident,
   StorageBackend,
+  VictimProfile,
 } from "@/lib/types";
 import {
   QueuedSosItem,
@@ -52,7 +55,9 @@ import {
 } from "@/lib/media";
 import { GeoFix, acquireAccuratePosition } from "@/lib/geolocation";
 
-type VictimTab = "sos" | "map" | "guides" | "features";
+type VictimTab = "sos" | "map" | "guides" | "features" | "profile";
+
+const VICTIM_PROFILE_STORAGE_KEY = "geo_rescue_victim_profile_v1";
 
 const EMERGENCY_TYPES: Array<{ value: EmergencyType; label: string }> = [
   { value: "medical", label: "Medical" },
@@ -197,6 +202,8 @@ export default function VictimPortal() {
   >([]);
   const [searchingArea, setSearchingArea] = useState(false);
   const [sosMode, setSosMode] = useState<"quick" | "detailed">("quick");
+  const [victimProfile, setVictimProfile] = useState<VictimProfile | null>(null);
+  const [attachProfileToSos, setAttachProfileToSos] = useState(true);
 
   // SOS form state
   const [reporterName, setReporterName] = useState("");
@@ -561,6 +568,53 @@ export default function VictimPortal() {
     }
   }
 
+  const applyVictimProfile = useCallback((profile: VictimProfile | null) => {
+    setVictimProfile(profile);
+    try {
+      if (profile) {
+        localStorage.setItem(VICTIM_PROFILE_STORAGE_KEY, JSON.stringify(profile));
+      } else {
+        localStorage.removeItem(VICTIM_PROFILE_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota issues
+    }
+    if (profile) {
+      setReporterName((prev) => (prev.trim() ? prev : profile.fullName));
+      setContactPhone((prev) => (prev.trim() ? prev : profile.phone));
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const cached = localStorage.getItem(VICTIM_PROFILE_STORAGE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached) as VictimProfile;
+        if (parsed?.id && parsed?.fullName) {
+          applyVictimProfile(parsed);
+        }
+      }
+    } catch {
+      // Ignore malformed cache
+    }
+  }, [applyVictimProfile]);
+
+  useEffect(() => {
+    if (effectiveOffline) return;
+    fetch("/api/victim/me")
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: { authenticated?: boolean; victim?: VictimProfile | null } | null
+        ) => {
+          if (data?.authenticated && data.victim) {
+            applyVictimProfile(data.victim);
+          }
+        }
+      )
+      .catch(() => {});
+  }, [effectiveOffline, applyVictimProfile]);
+
   useEffect(() => {
     void runGpsDetection(true);
   }, [runGpsDetection]);
@@ -580,6 +634,21 @@ export default function VictimPortal() {
         ? crypto.randomUUID()
         : `sos-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+    const profileAttachment =
+      victimProfile && attachProfileToSos
+        ? {
+            victimId: victimProfile.id,
+            victimHeight: victimProfile.height || undefined,
+            victimWeight: victimProfile.weight || undefined,
+            emergencyContactName:
+              victimProfile.emergencyContactName || undefined,
+            emergencyContactPhone:
+              victimProfile.emergencyContactPhone || undefined,
+            bloodGroup: victimProfile.bloodGroup || undefined,
+            medicalNotes: victimProfile.medicalNotes || undefined,
+          }
+        : {};
+
     const outcome = await dispatchOrQueueSos(
       {
         clientId,
@@ -592,6 +661,7 @@ export default function VictimPortal() {
         imageData,
         voiceData,
         voiceDurationSec,
+        ...profileAttachment,
         lat: fields.targetLat,
         lng: fields.targetLng,
         clientCreatedAt: new Date().toISOString(),
@@ -636,8 +706,9 @@ export default function VictimPortal() {
     try {
       const { targetLat, targetLng } = await resolveBestCoords();
       await submitSosPayload({
-        reporterName: reporterName.trim() || "Quick SOS Victim",
-        contactPhone: contactPhone.trim(),
+        reporterName:
+          reporterName.trim() || victimProfile?.fullName || "Quick SOS Victim",
+        contactPhone: contactPhone.trim() || victimProfile?.phone || "",
         emergencyType: "other",
         severity: "critical",
         peopleCount: 1,
@@ -992,7 +1063,7 @@ export default function VictimPortal() {
             className="muted"
             style={{
               marginTop: 6,
-              color: "#fca5a5",
+              color: "#b91c1c",
               display: "flex",
               alignItems: "center",
               gap: 6,
@@ -1100,9 +1171,11 @@ export default function VictimPortal() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <div className="brand-icon">
-              <ShieldAlert size={20} />
-            </div>
+            <img
+              src="/geo-rescue-icon.png"
+              alt="Geo Rescue logo"
+              className="brand-logo"
+            />
             <div>
               <h1>Geo Rescue — Victim SOS Portal</h1>
               <p>Emergency Help, Offline SOS Queue &amp; Nearby Shelters</p>
@@ -1148,6 +1221,15 @@ export default function VictimPortal() {
               <RefreshCw size={15} />
               Queue ({queuedItems.length})
             </button>
+
+            <button
+              type="button"
+              className={`btn ${victimProfile ? "btn-success" : ""}`}
+              onClick={() => setActiveTab("profile")}
+            >
+              {victimProfile ? <UserCheck size={15} /> : <UserPlus size={15} />}
+              {victimProfile ? victimProfile.fullName.split(" ")[0] : "Sign Up"}
+            </button>
           </div>
         </div>
       </header>
@@ -1187,6 +1269,15 @@ export default function VictimPortal() {
         >
           <Sparkles size={17} />
           <span>Features</span>
+        </button>
+
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "profile" ? "active" : ""}`}
+          onClick={() => setActiveTab("profile")}
+        >
+          {victimProfile ? <UserCheck size={17} /> : <UserPlus size={17} />}
+          <span>{victimProfile ? "Profile" : "Sign Up"}</span>
         </button>
       </nav>
 
@@ -1308,9 +1399,9 @@ export default function VictimPortal() {
                         style={{
                           padding: "8px 10px",
                           borderRadius: 10,
-                          border: "1px solid rgba(245, 158, 11, 0.45)",
-                          background: "rgba(245, 158, 11, 0.12)",
-                          color: "#fde68a",
+                          border: "1px solid #f59e0b",
+                          background: "#fffbeb",
+                          color: "#92400e",
                           fontSize: "0.8rem",
                           marginBottom: 8,
                         }}
@@ -1839,7 +1930,7 @@ export default function VictimPortal() {
                         <span>
                           Spots: {res.availableSpots}/{res.capacity}
                         </span>
-                        <span style={{ color: isSelected ? "#7dd3fc" : undefined }}>
+                        <span style={{ color: isSelected ? "#0369a1" : undefined }}>
                           {isSelected ? "Highlighted on Map" : `Tel: ${res.phone || "112"}`}
                         </span>
                       </div>
@@ -1871,7 +1962,7 @@ export default function VictimPortal() {
                       style={{
                         fontSize: "1.4rem",
                         fontWeight: 800,
-                        color: "#fca5a5",
+                        color: "#dc2626",
                         margin: "4px 0",
                       }}
                     >
@@ -1905,12 +1996,27 @@ export default function VictimPortal() {
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <section className="card">
               <div className="card-title">
-                <span>
-                  <Sparkles
-                    size={17}
-                    style={{ verticalAlign: "middle", marginRight: 6 }}
+                <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <img
+                    src="/geo-rescue-logo.jpg"
+                    alt="Geo Rescue — Search & Rescue"
+                    style={{
+                      width: 56,
+                      height: 56,
+                      borderRadius: 12,
+                      background: "#ffffff",
+                      padding: 2,
+                      objectFit: "contain",
+                      flexShrink: 0,
+                    }}
                   />
-                  Geo Rescue App Features
+                  <span>
+                    <Sparkles
+                      size={17}
+                      style={{ verticalAlign: "middle", marginRight: 6 }}
+                    />
+                    Geo Rescue App Features
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -1966,6 +2072,19 @@ export default function VictimPortal() {
               </div>
             </section>
           </div>
+        )}
+
+        {activeTab === "profile" && (
+          <VictimProfilePanel
+            victimProfile={victimProfile}
+            attachProfileToSos={attachProfileToSos}
+            isOffline={effectiveOffline}
+            onToggleAttach={setAttachProfileToSos}
+            onAuthSuccess={(profile) => applyVictimProfile(profile)}
+            onProfileUpdated={(profile) => applyVictimProfile(profile)}
+            onLogout={() => applyVictimProfile(null)}
+            onOpenSos={() => setActiveTab("sos")}
+          />
         )}
       </main>
     </div>

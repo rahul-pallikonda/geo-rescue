@@ -3,16 +3,20 @@ import path from "node:path";
 import express from "express";
 import {
   authenticateResponder,
+  authenticateVictim,
   createIncident,
   deleteRescuedIncident,
   findNearbyResources,
   getResponderById,
   getStorageBackend,
+  getVictimById,
   listIncidents,
   listResponders,
   registerResponder,
+  registerVictim,
   updateIncidentStatus,
   updateResponderLocation,
+  updateVictimProfile,
 } from "../src/lib/db";
 import {
   CreateSosInput,
@@ -21,12 +25,17 @@ import {
   ResponderProfile,
   ResponderRole,
   Severity,
+  VictimProfile,
+  VictimProfileUpdateInput,
 } from "../src/lib/types";
 import {
   RESPONDER_COOKIE_NAME,
+  VICTIM_COOKIE_NAME,
   createSessionToken,
+  createVictimSessionToken,
   parseCookies,
   verifySessionToken,
+  verifyVictimSessionToken,
 } from "../src/lib/auth";
 import { EMERGENCY_TARGET_ROLES } from "../src/lib/notifications";
 import { isSafeAudioDataUrl } from "../src/lib/media";
@@ -74,25 +83,57 @@ function isSecureRequest(req: express.Request): boolean {
   return req.secure || req.headers["x-forwarded-proto"] === "https";
 }
 
+function writeAuthCookie(
+  req: express.Request,
+  res: express.Response,
+  cookieName: string,
+  value: string,
+  maxAgeSeconds: number
+) {
+  const secureFlag = isSecureRequest(req) ? "; Secure" : "";
+  res.setHeader(
+    "Set-Cookie",
+    `${cookieName}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureFlag}`
+  );
+}
+
 function setSessionCookie(
   req: express.Request,
   res: express.Response,
   responder: ResponderProfile
 ) {
   const token = createSessionToken(responder.id, responder.badgeCode);
-  const secureFlag = isSecureRequest(req) ? "; Secure" : "";
-  res.setHeader(
-    "Set-Cookie",
-    `${RESPONDER_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${24 * 60 * 60}${secureFlag}`
-  );
+  writeAuthCookie(req, res, RESPONDER_COOKIE_NAME, token, 24 * 60 * 60);
 }
 
 function clearSessionCookie(req: express.Request, res: express.Response) {
-  const secureFlag = isSecureRequest(req) ? "; Secure" : "";
-  res.setHeader(
-    "Set-Cookie",
-    `${RESPONDER_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`
-  );
+  writeAuthCookie(req, res, RESPONDER_COOKIE_NAME, "", 0);
+}
+
+function setVictimSessionCookie(
+  req: express.Request,
+  res: express.Response,
+  victim: VictimProfile
+) {
+  const token = createVictimSessionToken(victim.id, victim.loginId);
+  writeAuthCookie(req, res, VICTIM_COOKIE_NAME, token, 30 * 24 * 60 * 60);
+}
+
+function clearVictimSessionCookie(req: express.Request, res: express.Response) {
+  writeAuthCookie(req, res, VICTIM_COOKIE_NAME, "", 0);
+}
+
+function clampOptionalField(value: unknown, maxLen: number): string {
+  return typeof value === "string" ? value.trim().slice(0, maxLen) : "";
+}
+
+async function getAuthenticatedVictim(
+  req: express.Request
+): Promise<VictimProfile | null> {
+  const cookies = parseCookies(req.headers.cookie);
+  const payload = verifyVictimSessionToken(cookies[VICTIM_COOKIE_NAME]);
+  if (!payload) return null;
+  return getVictimById(payload.victimId);
 }
 
 async function getAuthenticatedResponder(
@@ -299,6 +340,105 @@ async function startServer() {
     res.json({ responder: updated });
   });
 
+  app.post("/api/victim/register", async (req, res) => {
+    const body = req.body as Partial<VictimProfileUpdateInput> & {
+      loginId?: string;
+      password?: string;
+    };
+    const loginId = clampOptionalField(body?.loginId, 80);
+    const fullName = clampOptionalField(body?.fullName, 80);
+    const password = typeof body?.password === "string" ? body.password : "";
+
+    if (loginId.length < 3 || !fullName || password.length < 6) {
+      res.status(400).json({
+        error:
+          "Phone/email (min 3 chars), full name, and a password (min 6 chars) are required.",
+      });
+      return;
+    }
+
+    const result = await registerVictim({
+      loginId,
+      password,
+      fullName,
+      phone: clampOptionalField(body?.phone, 40),
+      height: clampOptionalField(body?.height, 32),
+      weight: clampOptionalField(body?.weight, 32),
+      emergencyContactName: clampOptionalField(body?.emergencyContactName, 80),
+      emergencyContactPhone: clampOptionalField(body?.emergencyContactPhone, 40),
+      bloodGroup: clampOptionalField(body?.bloodGroup, 16),
+      medicalNotes: clampOptionalField(body?.medicalNotes, 300),
+    });
+
+    if (result.error || !result.victim) {
+      res.status(409).json({ error: result.error ?? "Could not register." });
+      return;
+    }
+
+    setVictimSessionCookie(req, res, result.victim);
+    res.status(201).json({ victim: result.victim });
+  });
+
+  app.post("/api/victim/login", async (req, res) => {
+    const body = req.body as { loginId?: string; password?: string };
+    const loginId = clampOptionalField(body?.loginId, 80);
+    const password = typeof body?.password === "string" ? body.password : "";
+    if (!loginId || !password) {
+      res.status(400).json({ error: "Phone/email and password are required." });
+      return;
+    }
+    const victim = await authenticateVictim(loginId, password);
+    if (!victim) {
+      res.status(401).json({ error: "Invalid phone/email or password." });
+      return;
+    }
+    setVictimSessionCookie(req, res, victim);
+    res.json({ victim });
+  });
+
+  app.post("/api/victim/logout", (req, res) => {
+    clearVictimSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.get("/api/victim/me", async (req, res) => {
+    const victim = await getAuthenticatedVictim(req);
+    if (!victim) {
+      res.json({ authenticated: false, victim: null });
+      return;
+    }
+    res.json({ authenticated: true, victim });
+  });
+
+  app.patch("/api/victim/profile", async (req, res) => {
+    const authVictim = await getAuthenticatedVictim(req);
+    if (!authVictim) {
+      res.status(401).json({ error: "Victim sign-in required." });
+      return;
+    }
+    const body = req.body as Partial<VictimProfileUpdateInput>;
+    const fullName = clampOptionalField(body?.fullName, 80);
+    if (!fullName) {
+      res.status(400).json({ error: "Full name is required." });
+      return;
+    }
+    const updated = await updateVictimProfile(authVictim.id, {
+      fullName,
+      phone: clampOptionalField(body?.phone, 40),
+      height: clampOptionalField(body?.height, 32),
+      weight: clampOptionalField(body?.weight, 32),
+      emergencyContactName: clampOptionalField(body?.emergencyContactName, 80),
+      emergencyContactPhone: clampOptionalField(body?.emergencyContactPhone, 40),
+      bloodGroup: clampOptionalField(body?.bloodGroup, 16),
+      medicalNotes: clampOptionalField(body?.medicalNotes, 300),
+    });
+    if (!updated) {
+      res.status(404).json({ error: "Victim account not found." });
+      return;
+    }
+    res.json({ victim: updated });
+  });
+
   app.get("/api/sos", async (req, res) => {
     const auth = await requireResponder(req, res);
     if (!auth) return;
@@ -364,12 +504,13 @@ async function startServer() {
         ? Math.min(300, Math.max(1, Math.round(rawDuration)))
         : undefined;
 
+    const authVictim = await getAuthenticatedVictim(req);
+    const victimId = authVictim?.id ?? clampOptionalField(body.victimId, 40);
+
     const created = await createIncident({
       clientId: String(body.clientId),
       reporterName: String(body.reporterName),
-      contactPhone: body.contactPhone
-        ? String(body.contactPhone).trim().slice(0, 40)
-        : "",
+      contactPhone: clampOptionalField(body.contactPhone, 40),
       emergencyType,
       severity,
       peopleCount: Math.max(1, Number(body.peopleCount) || 1),
@@ -377,6 +518,15 @@ async function startServer() {
       imageData,
       voiceData,
       voiceDurationSec,
+      victimId: victimId || undefined,
+      victimHeight: clampOptionalField(body.victimHeight, 32) || undefined,
+      victimWeight: clampOptionalField(body.victimWeight, 32) || undefined,
+      emergencyContactName:
+        clampOptionalField(body.emergencyContactName, 80) || undefined,
+      emergencyContactPhone:
+        clampOptionalField(body.emergencyContactPhone, 40) || undefined,
+      bloodGroup: clampOptionalField(body.bloodGroup, 16) || undefined,
+      medicalNotes: clampOptionalField(body.medicalNotes, 300) || undefined,
       lat: Number(body.lat),
       lng: Number(body.lng),
       queuedOffline: Boolean(body.queuedOffline),

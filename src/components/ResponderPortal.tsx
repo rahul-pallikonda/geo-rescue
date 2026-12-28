@@ -436,6 +436,15 @@ export default function ResponderPortal({
 
   function renderIncidentCard(inc: SosIncident, allowNavigate = true) {
     const telHref = getCallablePhoneHref(inc.contactPhone);
+    const iceTelHref = getCallablePhoneHref(inc.emergencyContactPhone);
+    const hasPersonalDetails = Boolean(
+      inc.victimHeight ||
+        inc.victimWeight ||
+        inc.bloodGroup ||
+        inc.medicalNotes ||
+        inc.emergencyContactName ||
+        inc.emergencyContactPhone
+    );
     return (
       <div key={inc.id} className="resource-card">
         <div
@@ -457,9 +466,9 @@ export default function ResponderPortal({
               <span
                 className="tag"
                 style={{
-                  background: "rgba(56, 189, 248, 0.16)",
-                  color: "#7dd3fc",
-                  borderColor: "rgba(56, 189, 248, 0.45)",
+                  background: "#e0f2fe",
+                  color: "#0369a1",
+                  border: "1px solid #7dd3fc",
                   display: "inline-flex",
                   alignItems: "center",
                   gap: 4,
@@ -508,7 +517,7 @@ export default function ResponderPortal({
           {telHref ? (
             <a
               href={telHref}
-              style={{ color: "#6ee7b7", fontWeight: 600, textDecoration: "underline" }}
+              style={{ color: "#047857", fontWeight: 600, textDecoration: "underline" }}
             >
               {inc.contactPhone.trim()}
             </a>
@@ -526,6 +535,47 @@ export default function ResponderPortal({
         </div>
         {inc.notes && (
           <div style={{ marginTop: 6, fontSize: "0.85rem" }}>{inc.notes}</div>
+        )}
+        {hasPersonalDetails && (
+          <div
+            style={{
+              marginTop: 8,
+              padding: "8px 10px",
+              borderRadius: 10,
+              border: "1px solid #6ee7b7",
+              background: "#ecfdf5",
+              fontSize: "0.82rem",
+            }}
+          >
+            <div style={{ fontWeight: 700, color: "#047857", marginBottom: 4 }}>
+              Victim Personal &amp; Emergency Profile
+            </div>
+            <div className="muted" style={{ color: "#1e293b" }}>
+              {[
+                inc.victimHeight ? `Height: ${inc.victimHeight}` : null,
+                inc.victimWeight ? `Weight: ${inc.victimWeight}` : null,
+                inc.bloodGroup ? `Blood: ${inc.bloodGroup}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || "Physical details not listed"}
+            </div>
+            {(inc.emergencyContactName || inc.emergencyContactPhone) && (
+              <div className="muted" style={{ marginTop: 3, color: "#92400e" }}>
+                Emergency Contact:{" "}
+                <strong>
+                  {inc.emergencyContactName || "ICE"}
+                  {inc.emergencyContactPhone
+                    ? ` (${inc.emergencyContactPhone})`
+                    : ""}
+                </strong>
+              </div>
+            )}
+            {inc.medicalNotes && (
+              <div className="muted" style={{ marginTop: 3, color: "#b91c1c" }}>
+                Medical: {inc.medicalNotes}
+              </div>
+            )}
+          </div>
         )}
         {inc.imageData && (
           <div style={{ marginTop: 8 }}>
@@ -555,8 +605,8 @@ export default function ResponderPortal({
               marginTop: 8,
               padding: "8px 10px",
               borderRadius: 10,
-              border: "1px solid rgba(56, 189, 248, 0.35)",
-              background: "rgba(56, 189, 248, 0.08)",
+              border: "1px solid #7dd3fc",
+              background: "#f0f9ff",
             }}
           >
             <div
@@ -566,7 +616,7 @@ export default function ResponderPortal({
                 alignItems: "center",
                 gap: 6,
                 marginBottom: 6,
-                color: "#7dd3fc",
+                color: "#0369a1",
                 fontWeight: 600,
               }}
             >
@@ -596,6 +646,16 @@ export default function ResponderPortal({
             >
               <PhoneCall size={15} />
               Call {inc.contactPhone.trim()}
+            </a>
+          )}
+          {iceTelHref && (
+            <a
+              href={iceTelHref}
+              className="btn btn-warning"
+              style={{ textDecoration: "none" }}
+            >
+              <PhoneCall size={15} />
+              Call ICE ({inc.emergencyContactPhone?.trim()})
             </a>
           )}
           {inc.status === "pending" && (
@@ -643,8 +703,8 @@ export default function ResponderPortal({
                 type="button"
                 className="btn"
                 style={{
-                  borderColor: "rgba(239, 68, 68, 0.45)",
-                  color: "#fca5a5",
+                  borderColor: "#fca5a5",
+                  color: "#dc2626",
                 }}
                 onClick={() => setConfirmDeleteId(inc.id)}
               >
@@ -663,15 +723,11 @@ export default function ResponderPortal({
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <div
-              className="brand-icon"
-              style={{
-                background: "linear-gradient(135deg, #0284c7, #1d4ed8)",
-                boxShadow: "0 0 20px rgba(56, 189, 248, 0.3)",
-              }}
-            >
-              <Compass size={20} />
-            </div>
+            <img
+              src="/geo-rescue-icon.png"
+              alt="Geo Rescue logo"
+              className="brand-logo"
+            />
             <div>
               <h1>Geo Rescue — Responder Control Room</h1>
               <p>
@@ -844,9 +900,9 @@ export default function ResponderPortal({
               <div
                 className="banner"
                 style={{
-                  borderColor: "rgba(249, 115, 22, 0.7)",
-                  background: "rgba(249, 115, 22, 0.16)",
-                  color: "#ffedd5",
+                  borderColor: "#fb923c",
+                  background: "#fff7ed",
+                  color: "#9a3412",
                 }}
               >
                 <div>
@@ -904,9 +960,9 @@ export default function ResponderPortal({
               <div
                 className="banner"
                 style={{
-                  borderColor: "rgba(239, 68, 68, 0.65)",
-                  background: "rgba(239, 68, 68, 0.14)",
-                  color: "#fecaca",
+                  borderColor: "#f87171",
+                  background: "#fef2f2",
+                  color: "#991b1b",
                 }}
               >
                 <div>
@@ -933,9 +989,9 @@ export default function ResponderPortal({
               <div
                 className="banner"
                 style={{
-                  borderColor: "rgba(239, 68, 68, 0.55)",
-                  background: "rgba(239, 68, 68, 0.14)",
-                  color: "#fecaca",
+                  borderColor: "#f87171",
+                  background: "#fef2f2",
+                  color: "#991b1b",
                 }}
               >
                 <div>
@@ -969,13 +1025,13 @@ export default function ResponderPortal({
                 onClick={() => setActiveTab("pending")}
               >
                 <div className="muted">Pending SOS Alerts</div>
-                <div style={{ fontSize: "1.6rem", fontWeight: 800, color: "#fca5a5" }}>
+                <div style={{ fontSize: "1.6rem", fontWeight: 800, color: "#dc2626" }}>
                   {stats.pending}
                 </div>
               </button>
               <div className="resource-card">
                 <div className="muted">Critical Active</div>
-                <div style={{ fontSize: "1.6rem", fontWeight: 800, color: "#fcd34d" }}>
+                <div style={{ fontSize: "1.6rem", fontWeight: 800, color: "#d97706" }}>
                   {stats.criticalActive}
                 </div>
               </div>
@@ -986,7 +1042,7 @@ export default function ResponderPortal({
                 onClick={() => setActiveTab("dispatched")}
               >
                 <div className="muted">Units Dispatched</div>
-                <div style={{ fontSize: "1.6rem", fontWeight: 800, color: "#7dd3fc" }}>
+                <div style={{ fontSize: "1.6rem", fontWeight: 800, color: "#0284c7" }}>
                   {stats.dispatched}
                 </div>
               </button>
@@ -997,7 +1053,7 @@ export default function ResponderPortal({
                 onClick={() => setActiveTab("rescued")}
               >
                 <div className="muted">Rescued Victims (View Tab →)</div>
-                <div style={{ fontSize: "1.6rem", fontWeight: 800, color: "#6ee7b7" }}>
+                <div style={{ fontSize: "1.6rem", fontWeight: 800, color: "#059669" }}>
                   {stats.rescued}
                 </div>
               </button>
@@ -1147,8 +1203,8 @@ export default function ResponderPortal({
                     className="resource-card"
                     style={{
                       marginTop: 14,
-                      borderColor: "rgba(56, 189, 248, 0.45)",
-                      background: "rgba(15, 23, 42, 0.9)",
+                      borderColor: "#7dd3fc",
+                      background: "#f0f9ff",
                     }}
                   >
                     <div
@@ -1161,7 +1217,7 @@ export default function ResponderPortal({
                       }}
                     >
                       <div>
-                        <strong style={{ color: "#7dd3fc" }}>
+                        <strong style={{ color: "#0369a1" }}>
                           <Navigation
                             size={14}
                             style={{ verticalAlign: "middle", marginRight: 6 }}
@@ -1181,9 +1237,9 @@ export default function ResponderPortal({
                               marginTop: 8,
                               padding: "8px 10px",
                               borderRadius: 8,
-                              background: "rgba(245, 158, 11, 0.14)",
-                              border: "1px solid rgba(245, 158, 11, 0.45)",
-                              color: "#fde68a",
+                              background: "#fffbeb",
+                              border: "1px solid #f59e0b",
+                              color: "#92400e",
                               fontSize: "0.82rem",
                               display: "flex",
                               flexWrap: "wrap",
@@ -1261,7 +1317,7 @@ export default function ResponderPortal({
                         maxHeight: 190,
                         overflowY: "auto",
                         fontSize: "0.84rem",
-                        color: "#e2e8f0",
+                        color: "#1e293b",
                       }}
                     >
                       {activeRoute.steps.map((step, idx) => (
@@ -1340,7 +1396,7 @@ export default function ResponderPortal({
                               </span>
                               <span
                                 style={{
-                                  color: isSelected ? "#7dd3fc" : undefined,
+                                  color: isSelected ? "#0369a1" : undefined,
                                 }}
                               >
                                 {isSelected ? "Highlighted" : "Show on Map"}
@@ -1415,7 +1471,7 @@ export default function ResponderPortal({
                               </span>
                               <span
                                 style={{
-                                  color: isSelected ? "#7dd3fc" : undefined,
+                                  color: isSelected ? "#0369a1" : undefined,
                                 }}
                               >
                                 {isSelected ? "Highlighted" : "Show on Map"}

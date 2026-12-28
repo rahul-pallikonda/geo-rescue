@@ -1,10 +1,8 @@
 import { useState } from "react";
 import {
-  Compass,
   KeyRound,
   Lock,
   MapPin,
-  ShieldCheck,
   UserPlus,
 } from "lucide-react";
 import { ResponderProfile, ResponderRole } from "@/lib/types";
@@ -12,16 +10,6 @@ import { ResponderProfile, ResponderRole } from "@/lib/types";
 interface ResponderLoginProps {
   onSuccess: (responder: ResponderProfile) => void;
 }
-
-const DEMO_ACCOUNTS = [
-  { badge: "HYD-CMD1", label: "Telangana SDMA Command HQ (Secunderabad)" },
-  { badge: "HYD-FIRE1", label: "Telangana Fire & Rescue Squad (Banjara Hills)" },
-  { badge: "HYD-NGO1", label: "Deccan Relief NGO Unit (Madhapur)" },
-  { badge: "HYD-MED1", label: "Hyderabad MedEvac Unit (Koti)" },
-  { badge: "HYD-BOAT1", label: "Hussain Sagar Flood Boat Team" },
-  { badge: "WGL-RES1", label: "Warangal Rapid Rescue Unit (Telangana)" },
-  { badge: "RES-ALPHA", label: "Command HQ Alpha-1 (Bengaluru)" },
-];
 
 export default function ResponderLogin({ onSuccess }: ResponderLoginProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
@@ -116,15 +104,19 @@ export default function ResponderLogin({ onSuccess }: ResponderLoginProps) {
             marginBottom: 16,
           }}
         >
-          <div
-            className="brand-icon"
+          <img
+            src="/geo-rescue-logo.jpg"
+            alt="Geo Rescue — Search & Rescue"
             style={{
-              background: "linear-gradient(135deg, #0284c7, #1d4ed8)",
-              boxShadow: "0 0 20px rgba(56, 189, 248, 0.3)",
+              width: 58,
+              height: 58,
+              borderRadius: 12,
+              background: "#ffffff",
+              padding: 2,
+              objectFit: "contain",
+              flexShrink: 0,
             }}
-          >
-            <Compass size={20} />
-          </div>
+          />
           <div>
             <h1 style={{ margin: 0, fontSize: "1.15rem" }}>
               Geo Rescue — Responder Sign In
@@ -166,9 +158,9 @@ export default function ResponderLogin({ onSuccess }: ResponderLoginProps) {
           <div
             className="banner"
             style={{
-              borderColor: "rgba(239, 68, 68, 0.55)",
-              background: "rgba(239, 68, 68, 0.14)",
-              color: "#fecaca",
+              borderColor: "#f87171",
+              background: "#fef2f2",
+              color: "#991b1b",
             }}
           >
             <span>{error}</span>
@@ -315,44 +307,6 @@ export default function ResponderLogin({ onSuccess }: ResponderLoginProps) {
                 : "Register & Enter Control Room"}
           </button>
         </form>
-
-        {mode === "login" && (
-          <div
-            className="resource-card"
-            style={{ marginTop: 16, fontSize: "0.82rem" }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontWeight: 700,
-                marginBottom: 6,
-              }}
-            >
-              <ShieldCheck size={14} />
-              Default Seeded Responder Accounts (password: <code>rescue123</code>)
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.badge}
-                  type="button"
-                  className="btn"
-                  style={{ padding: "4px 9px", fontSize: "0.75rem" }}
-                  title={acc.label}
-                  onClick={() => {
-                    setBadgeCode(acc.badge);
-                    setPassword("rescue123");
-                    setError(null);
-                  }}
-                >
-                  {acc.badge}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

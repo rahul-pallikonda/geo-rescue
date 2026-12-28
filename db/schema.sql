@@ -37,6 +37,13 @@ CREATE TABLE IF NOT EXISTS sos_incidents (
   image_data TEXT,
   voice_data TEXT,
   voice_duration_sec INTEGER,
+  victim_id TEXT,
+  victim_height TEXT,
+  victim_weight TEXT,
+  emergency_contact_name TEXT,
+  emergency_contact_phone TEXT,
+  blood_group TEXT,
+  medical_notes TEXT,
   lat DOUBLE PRECISION NOT NULL,
   lng DOUBLE PRECISION NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'dispatched', 'rescued')),
@@ -49,6 +56,29 @@ CREATE TABLE IF NOT EXISTS sos_incidents (
 ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS image_data TEXT;
 ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS voice_data TEXT;
 ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS voice_duration_sec INTEGER;
+ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS victim_id TEXT;
+ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS victim_height TEXT;
+ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS victim_weight TEXT;
+ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS emergency_contact_name TEXT;
+ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS emergency_contact_phone TEXT;
+ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS blood_group TEXT;
+ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS medical_notes TEXT;
+
+CREATE TABLE IF NOT EXISTS victims (
+  id TEXT PRIMARY KEY,
+  login_id TEXT UNIQUE NOT NULL,
+  full_name TEXT NOT NULL,
+  phone TEXT,
+  height TEXT,
+  weight TEXT,
+  emergency_contact_name TEXT,
+  emergency_contact_phone TEXT,
+  blood_group TEXT,
+  medical_notes TEXT,
+  password_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- GiST spatial index for fast nearby incident lookup
 CREATE INDEX IF NOT EXISTS idx_sos_incidents_earth_gist

@@ -4,7 +4,9 @@ import path from "node:path";
 
 const SECRET_FILE = path.join(process.cwd(), ".geo-rescue-secret");
 export const RESPONDER_COOKIE_NAME = "geo_rescue_responder";
+export const VICTIM_COOKIE_NAME = "geo_rescue_victim";
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const VICTIM_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 let cachedSecret: string | null = null;
 
@@ -54,12 +56,13 @@ export interface SessionPayload {
   exp: number;
 }
 
-export function createSessionToken(responderId: string, badgeCode: string): string {
-  const payload: SessionPayload = {
-    responderId,
-    badgeCode,
-    exp: Date.now() + SESSION_TTL_MS,
-  };
+export interface VictimSessionPayload {
+  victimId: string;
+  loginId: string;
+  exp: number;
+}
+
+function signTokenPayload(payload: object): string {
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString(
     "base64url"
   );
@@ -70,7 +73,9 @@ export function createSessionToken(responderId: string, badgeCode: string): stri
   return `${encoded}.${sig}`;
 }
 
-export function verifySessionToken(token: string | undefined): SessionPayload | null {
+function verifyTokenPayload<T extends { exp?: number }>(
+  token: string | undefined
+): T | null {
   if (!token) return null;
   const dot = token.indexOf(".");
   if (dot <= 0) return null;
@@ -95,23 +100,56 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
   try {
     const parsed = JSON.parse(
       Buffer.from(encoded, "base64url").toString("utf8")
-    ) as Partial<SessionPayload>;
-    if (
-      !parsed.responderId ||
-      !parsed.badgeCode ||
-      typeof parsed.exp !== "number" ||
-      parsed.exp < Date.now()
-    ) {
+    ) as T;
+    if (typeof parsed.exp !== "number" || parsed.exp < Date.now()) {
       return null;
     }
-    return {
-      responderId: parsed.responderId,
-      badgeCode: parsed.badgeCode,
-      exp: parsed.exp,
-    };
+    return parsed;
   } catch {
     return null;
   }
+}
+
+export function createSessionToken(responderId: string, badgeCode: string): string {
+  return signTokenPayload({
+    responderId,
+    badgeCode,
+    exp: Date.now() + SESSION_TTL_MS,
+  });
+}
+
+export function verifySessionToken(token: string | undefined): SessionPayload | null {
+  const parsed = verifyTokenPayload<Partial<SessionPayload>>(token);
+  if (!parsed?.responderId || !parsed.badgeCode || typeof parsed.exp !== "number") {
+    return null;
+  }
+  return {
+    responderId: parsed.responderId,
+    badgeCode: parsed.badgeCode,
+    exp: parsed.exp,
+  };
+}
+
+export function createVictimSessionToken(victimId: string, loginId: string): string {
+  return signTokenPayload({
+    victimId,
+    loginId,
+    exp: Date.now() + VICTIM_SESSION_TTL_MS,
+  });
+}
+
+export function verifyVictimSessionToken(
+  token: string | undefined
+): VictimSessionPayload | null {
+  const parsed = verifyTokenPayload<Partial<VictimSessionPayload>>(token);
+  if (!parsed?.victimId || !parsed.loginId || typeof parsed.exp !== "number") {
+    return null;
+  }
+  return {
+    victimId: parsed.victimId,
+    loginId: parsed.loginId,
+    exp: parsed.exp,
+  };
 }
 
 export function parseCookies(cookieHeader: string | undefined): Record<string, string> {

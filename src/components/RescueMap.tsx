@@ -158,7 +158,7 @@ export default function RescueMap({
       radiusKm,
       locationLabel,
       resources: resources.map((r) => [r.id, r.lat, r.lng, r.availableSpots, r.distanceKm]),
-      incidents: incidents.map((i) => [i.id, i.status, i.lat, i.lng, i.severity, i.assignedUnit, i.distanceKm, Boolean(i.voiceData), i.contactPhone]),
+      incidents: incidents.map((i) => [i.id, i.status, i.lat, i.lng, i.severity, i.assignedUnit, i.distanceKm, Boolean(i.voiceData), i.contactPhone, i.victimHeight, i.victimWeight, i.emergencyContactPhone]),
       queuedItems: queuedItems.map((q) => [q.clientId, q.payload.lat, q.payload.lng, Boolean(q.payload.voiceData)]),
       responders: responders.map((u) => [u.id, u.lat, u.lng, u.status, u.distanceKm]),
     });
@@ -244,16 +244,27 @@ export default function RescueMap({
           : "";
       const safeVoice = isSafeAudioDataUrl(inc.voiceData) ? inc.voiceData : "";
       const telHref = getCallablePhoneHref(inc.contactPhone);
+      const iceTelHref = getCallablePhoneHref(inc.emergencyContactPhone);
+      const profileSummary = [
+        inc.victimHeight ? `H: ${inc.victimHeight}` : "",
+        inc.victimWeight ? `W: ${inc.victimWeight}` : "",
+        inc.bloodGroup ? `Blood: ${inc.bloodGroup}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
 
       const popupHtml = `<strong>SOS: ${escapeHtml(inc.emergencyType.toUpperCase())} (${escapeHtml(inc.severity)})</strong><br/>
         <span>Reporter: ${safeReporter} (${inc.peopleCount} ppl)</span><br/>
         <span>Status: ${escapeHtml(inc.status)}</span>
         ${inc.contactPhone ? `<br/><span>Phone: ${escapeHtml(inc.contactPhone)}</span>` : ""}
+        ${profileSummary ? `<br/><span>Profile: ${escapeHtml(profileSummary)}</span>` : ""}
+        ${inc.emergencyContactPhone ? `<br/><span>ICE: ${escapeHtml(inc.emergencyContactName ? `${inc.emergencyContactName} (${inc.emergencyContactPhone})` : inc.emergencyContactPhone)}</span>` : ""}
         ${inc.distanceKm !== undefined ? `<br/><span>Distance: ${inc.distanceKm} km</span>` : ""}
         ${safeNotes ? `<br/><span>Notes: ${safeNotes}</span>` : ""}
         ${safeImg ? `<br/><img src="${safeImg}" alt="SOS attachment" style="margin-top:6px;width:160px;max-height:110px;object-fit:cover;border-radius:6px;" />` : ""}
         ${safeVoice ? `<br/><div style="margin-top:6px;"><small><strong>Voice Message${inc.voiceDurationSec ? ` (${escapeHtml(formatAudioDuration(inc.voiceDurationSec))})` : ""}:</strong></small><br/><audio controls src="${safeVoice}" style="margin-top:3px;width:200px;height:32px;"></audio></div>` : ""}
-        ${telHref ? `<br/><a href="${escapeHtml(telHref)}" style="display:inline-block;margin-top:6px;padding:4px 10px;border-radius:6px;background:#10b981;color:#fff;font-weight:600;text-decoration:none;font-size:12px;">Call Victim</a>` : ""}`;
+        ${telHref ? `<br/><a href="${escapeHtml(telHref)}" style="display:inline-block;margin-top:6px;margin-right:6px;padding:4px 10px;border-radius:6px;background:#10b981;color:#fff;font-weight:600;text-decoration:none;font-size:12px;">Call Victim</a>` : ""}
+        ${iceTelHref ? `<a href="${escapeHtml(iceTelHref)}" style="display:inline-block;margin-top:6px;padding:4px 10px;border-radius:6px;background:#d97706;color:#fff;font-weight:600;text-decoration:none;font-size:12px;">Call ICE</a>` : ""}`;
 
       if (inc.status === "rescued") {
         L.circleMarker([inc.lat, inc.lng], {

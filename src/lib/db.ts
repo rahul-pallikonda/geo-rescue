@@ -11,6 +11,8 @@ import {
   ResponderUnitStatus,
   SosIncident,
   StorageBackend,
+  VictimProfile,
+  VictimProfileUpdateInput,
 } from "./types";
 import { hashPassword, verifyPassword } from "./auth";
 import {
@@ -23,10 +25,15 @@ interface StoredResponder extends ResponderProfile {
   passwordHash: string;
 }
 
+interface StoredVictim extends VictimProfile {
+  passwordHash: string;
+}
+
 interface LocalStore {
   resources: RescueResource[];
   incidents: SosIncident[];
   responders: StoredResponder[];
+  victims: StoredVictim[];
 }
 
 const DEFAULT_RESPONDER_SEEDS: Array<
@@ -234,6 +241,13 @@ async function ensureSchema(pool: Pool): Promise<void> {
           image_data TEXT,
           voice_data TEXT,
           voice_duration_sec INTEGER,
+          victim_id TEXT,
+          victim_height TEXT,
+          victim_weight TEXT,
+          emergency_contact_name TEXT,
+          emergency_contact_phone TEXT,
+          blood_group TEXT,
+          medical_notes TEXT,
           lat DOUBLE PRECISION NOT NULL,
           lng DOUBLE PRECISION NOT NULL,
           status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'dispatched', 'rescued')),
@@ -246,6 +260,30 @@ async function ensureSchema(pool: Pool): Promise<void> {
       await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS image_data TEXT;`);
       await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS voice_data TEXT;`);
       await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS voice_duration_sec INTEGER;`);
+      await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS victim_id TEXT;`);
+      await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS victim_height TEXT;`);
+      await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS victim_weight TEXT;`);
+      await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS emergency_contact_name TEXT;`);
+      await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS emergency_contact_phone TEXT;`);
+      await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS blood_group TEXT;`);
+      await pool.query(`ALTER TABLE sos_incidents ADD COLUMN IF NOT EXISTS medical_notes TEXT;`);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS victims (
+          id TEXT PRIMARY KEY,
+          login_id TEXT UNIQUE NOT NULL,
+          full_name TEXT NOT NULL,
+          phone TEXT,
+          height TEXT,
+          weight TEXT,
+          emergency_contact_name TEXT,
+          emergency_contact_phone TEXT,
+          blood_group TEXT,
+          medical_notes TEXT,
+          password_hash TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
       await pool.query(`
         CREATE INDEX IF NOT EXISTS idx_sos_incidents_earth_gist
           ON sos_incidents USING GIST (ll_to_earth(lat, lng));
@@ -339,6 +377,7 @@ function readLocalStore(): LocalStore {
           Array.isArray(parsed.responders) && parsed.responders.length > 0
             ? parsed.responders
             : buildDefaultStoredResponders(),
+        victims: Array.isArray(parsed.victims) ? parsed.victims : [],
       };
     }
   } catch {
@@ -348,6 +387,7 @@ function readLocalStore(): LocalStore {
     resources: [...DEFAULT_RESOURCES],
     incidents: [],
     responders: buildDefaultStoredResponders(),
+    victims: [],
   };
 }
 
@@ -388,6 +428,17 @@ function mapIncidentRow(row: Record<string, unknown>): SosIncident {
       row.voice_duration_sec !== null && row.voice_duration_sec !== undefined
         ? Number(row.voice_duration_sec)
         : undefined,
+    victimId: row.victim_id ? String(row.victim_id) : undefined,
+    victimHeight: row.victim_height ? String(row.victim_height) : undefined,
+    victimWeight: row.victim_weight ? String(row.victim_weight) : undefined,
+    emergencyContactName: row.emergency_contact_name
+      ? String(row.emergency_contact_name)
+      : undefined,
+    emergencyContactPhone: row.emergency_contact_phone
+      ? String(row.emergency_contact_phone)
+      : undefined,
+    bloodGroup: row.blood_group ? String(row.blood_group) : undefined,
+    medicalNotes: row.medical_notes ? String(row.medical_notes) : undefined,
     lat: Number(row.lat),
     lng: Number(row.lng),
     status: row.status as IncidentStatus,
@@ -500,7 +551,7 @@ export async function listIncidents(
         const query = `
           SELECT
             id, client_id, reporter_name, contact_phone, emergency_type,
-            severity, people_count, notes, image_data, voice_data, voice_duration_sec, lat, lng, status, assigned_unit,
+            severity, people_count, notes, image_data, voice_data, voice_duration_sec, victim_id, victim_height, victim_weight, emergency_contact_name, emergency_contact_phone, blood_group, medical_notes, lat, lng, status, assigned_unit,
             queued_offline, client_created_at, synced_at,
             ROUND(
               (earth_distance(ll_to_earth($1, $2), ll_to_earth(lat, lng)) / 1000.0)::numeric,
@@ -520,7 +571,7 @@ export async function listIncidents(
       }
       const res = await pool.query(
         `SELECT id, client_id, reporter_name, contact_phone, emergency_type,
-                severity, people_count, notes, image_data, voice_data, voice_duration_sec, lat, lng, status, assigned_unit,
+                severity, people_count, notes, image_data, voice_data, voice_duration_sec, victim_id, victim_height, victim_weight, emergency_contact_name, emergency_contact_phone, blood_group, medical_notes, lat, lng, status, assigned_unit,
                 queued_offline, client_created_at, synced_at
          FROM sos_incidents
          ORDER BY synced_at DESC
@@ -566,7 +617,7 @@ export async function createIncident(input: CreateSosInput): Promise<{
       await ensureSchema(pool);
       const existing = await pool.query(
         `SELECT id, client_id, reporter_name, contact_phone, emergency_type,
-                severity, people_count, notes, image_data, voice_data, voice_duration_sec, lat, lng, status, assigned_unit,
+                severity, people_count, notes, image_data, voice_data, voice_duration_sec, victim_id, victim_height, victim_weight, emergency_contact_name, emergency_contact_phone, blood_group, medical_notes, lat, lng, status, assigned_unit,
                 queued_offline, client_created_at, synced_at
          FROM sos_incidents WHERE client_id = $1`,
         [input.clientId]
@@ -582,11 +633,13 @@ export async function createIncident(input: CreateSosInput): Promise<{
       const insert = await pool.query(
         `INSERT INTO sos_incidents (
           id, client_id, reporter_name, contact_phone, emergency_type,
-          severity, people_count, notes, image_data, voice_data, voice_duration_sec, lat, lng, status, queued_offline,
-          client_created_at, synced_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', $14, $15, NOW())
+          severity, people_count, notes, image_data, voice_data, voice_duration_sec,
+          victim_id, victim_height, victim_weight, emergency_contact_name,
+          emergency_contact_phone, blood_group, medical_notes,
+          lat, lng, status, queued_offline, client_created_at, synced_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,'pending',$21,$22,NOW())
         RETURNING id, client_id, reporter_name, contact_phone, emergency_type,
-                  severity, people_count, notes, image_data, voice_data, voice_duration_sec, lat, lng, status, assigned_unit,
+                  severity, people_count, notes, image_data, voice_data, voice_duration_sec, victim_id, victim_height, victim_weight, emergency_contact_name, emergency_contact_phone, blood_group, medical_notes, lat, lng, status, assigned_unit,
                   queued_offline, client_created_at, synced_at`,
         [
           id,
@@ -600,6 +653,13 @@ export async function createIncident(input: CreateSosInput): Promise<{
           input.imageData ?? null,
           input.voiceData ?? null,
           input.voiceDurationSec ?? null,
+          input.victimId ?? null,
+          input.victimHeight?.trim() || null,
+          input.victimWeight?.trim() || null,
+          input.emergencyContactName?.trim() || null,
+          input.emergencyContactPhone?.trim() || null,
+          input.bloodGroup?.trim() || null,
+          input.medicalNotes?.trim() || null,
           input.lat,
           input.lng,
           queuedOffline,
@@ -640,6 +700,13 @@ export async function createIncident(input: CreateSosInput): Promise<{
     imageData: input.imageData,
     voiceData: input.voiceData,
     voiceDurationSec: input.voiceDurationSec,
+    victimId: input.victimId,
+    victimHeight: input.victimHeight?.trim() || undefined,
+    victimWeight: input.victimWeight?.trim() || undefined,
+    emergencyContactName: input.emergencyContactName?.trim() || undefined,
+    emergencyContactPhone: input.emergencyContactPhone?.trim() || undefined,
+    bloodGroup: input.bloodGroup?.trim() || undefined,
+    medicalNotes: input.medicalNotes?.trim() || undefined,
     lat: input.lat,
     lng: input.lng,
     status: "pending",
@@ -673,7 +740,7 @@ export async function updateIncidentStatus(
              assigned_unit = COALESCE($3, assigned_unit)
          WHERE id = $1
          RETURNING id, client_id, reporter_name, contact_phone, emergency_type,
-                   severity, people_count, notes, image_data, voice_data, voice_duration_sec, lat, lng, status, assigned_unit,
+                   severity, people_count, notes, image_data, voice_data, voice_duration_sec, victim_id, victim_height, victim_weight, emergency_contact_name, emergency_contact_phone, blood_group, medical_notes, lat, lng, status, assigned_unit,
                    queued_offline, client_created_at, synced_at`,
         [id, status, assignedUnit ?? null]
       );
@@ -972,4 +1039,212 @@ export async function updateResponderLocation(
   store.responders[idx] = { ...store.responders[idx], lat, lng };
   writeLocalStore(store);
   return stripPassword(store.responders[idx]);
+}
+
+function mapVictimRow(row: Record<string, unknown>): VictimProfile {
+  return {
+    id: String(row.id),
+    loginId: String(row.login_id),
+    fullName: String(row.full_name),
+    phone: String(row.phone ?? ""),
+    height: String(row.height ?? ""),
+    weight: String(row.weight ?? ""),
+    emergencyContactName: String(row.emergency_contact_name ?? ""),
+    emergencyContactPhone: String(row.emergency_contact_phone ?? ""),
+    bloodGroup: String(row.blood_group ?? ""),
+    medicalNotes: String(row.medical_notes ?? ""),
+    updatedAt: new Date(String(row.updated_at ?? new Date().toISOString())).toISOString(),
+  };
+}
+
+function stripVictimPassword(v: StoredVictim): VictimProfile {
+  const { passwordHash: _ignored, ...profile } = v;
+  return profile;
+}
+
+export async function registerVictim(
+  input: VictimProfileUpdateInput & { loginId: string; password: string }
+): Promise<{ victim?: VictimProfile; error?: string }> {
+  const normalizedLogin = input.loginId.trim().toLowerCase();
+  const id = `vic-${crypto.randomUUID().slice(0, 8)}`;
+  const passwordHash = hashPassword(input.password);
+  const now = new Date().toISOString();
+
+  const pool = getPool();
+  if (pool) {
+    try {
+      await ensureSchema(pool);
+      const existing = await pool.query(
+        `SELECT id FROM victims WHERE LOWER(login_id) = $1`,
+        [normalizedLogin]
+      );
+      if (existing.rows.length > 0) {
+        return { error: `An account for "${input.loginId.trim()}" already exists.` };
+      }
+      const inserted = await pool.query(
+        `INSERT INTO victims (
+          id, login_id, full_name, phone, height, weight,
+          emergency_contact_name, emergency_contact_phone,
+          blood_group, medical_notes, password_hash, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),NOW())
+        RETURNING id, login_id, full_name, phone, height, weight,
+                  emergency_contact_name, emergency_contact_phone,
+                  blood_group, medical_notes, updated_at`,
+        [
+          id,
+          normalizedLogin,
+          input.fullName.trim(),
+          input.phone?.trim() ?? "",
+          input.height?.trim() ?? "",
+          input.weight?.trim() ?? "",
+          input.emergencyContactName?.trim() ?? "",
+          input.emergencyContactPhone?.trim() ?? "",
+          input.bloodGroup?.trim() ?? "",
+          input.medicalNotes?.trim() ?? "",
+          passwordHash,
+        ]
+      );
+      return { victim: mapVictimRow(inserted.rows[0]) };
+    } catch {
+      // Fall back to local store
+    }
+  }
+
+  const store = readLocalStore();
+  if (store.victims.some((v) => v.loginId.toLowerCase() === normalizedLogin)) {
+    return { error: `An account for "${input.loginId.trim()}" already exists.` };
+  }
+  const created: StoredVictim = {
+    id,
+    loginId: normalizedLogin,
+    fullName: input.fullName.trim(),
+    phone: input.phone?.trim() ?? "",
+    height: input.height?.trim() ?? "",
+    weight: input.weight?.trim() ?? "",
+    emergencyContactName: input.emergencyContactName?.trim() ?? "",
+    emergencyContactPhone: input.emergencyContactPhone?.trim() ?? "",
+    bloodGroup: input.bloodGroup?.trim() ?? "",
+    medicalNotes: input.medicalNotes?.trim() ?? "",
+    updatedAt: now,
+    passwordHash,
+  };
+  store.victims.push(created);
+  writeLocalStore(store);
+  return { victim: stripVictimPassword(created) };
+}
+
+export async function authenticateVictim(
+  loginId: string,
+  password: string
+): Promise<VictimProfile | null> {
+  const normalized = loginId.trim().toLowerCase();
+  const pool = getPool();
+  if (pool) {
+    try {
+      await ensureSchema(pool);
+      const res = await pool.query(
+        `SELECT id, login_id, full_name, phone, height, weight,
+                emergency_contact_name, emergency_contact_phone,
+                blood_group, medical_notes, password_hash, updated_at
+         FROM victims
+         WHERE LOWER(login_id) = $1`,
+        [normalized]
+      );
+      const row = res.rows[0];
+      if (!row || !verifyPassword(password, String(row.password_hash))) {
+        return null;
+      }
+      return mapVictimRow(row);
+    } catch {
+      // Fall back to local store
+    }
+  }
+
+  const store = readLocalStore();
+  const found = store.victims.find((v) => v.loginId.toLowerCase() === normalized);
+  if (!found || !verifyPassword(password, found.passwordHash)) return null;
+  return stripVictimPassword(found);
+}
+
+export async function getVictimById(id: string): Promise<VictimProfile | null> {
+  const pool = getPool();
+  if (pool) {
+    try {
+      await ensureSchema(pool);
+      const res = await pool.query(
+        `SELECT id, login_id, full_name, phone, height, weight,
+                emergency_contact_name, emergency_contact_phone,
+                blood_group, medical_notes, updated_at
+         FROM victims WHERE id = $1`,
+        [id]
+      );
+      return res.rows[0] ? mapVictimRow(res.rows[0]) : null;
+    } catch {
+      // Fall back to local store
+    }
+  }
+
+  const store = readLocalStore();
+  const found = store.victims.find((v) => v.id === id);
+  return found ? stripVictimPassword(found) : null;
+}
+
+export async function updateVictimProfile(
+  id: string,
+  input: VictimProfileUpdateInput
+): Promise<VictimProfile | null> {
+  const pool = getPool();
+  if (pool) {
+    try {
+      await ensureSchema(pool);
+      const res = await pool.query(
+        `UPDATE victims
+         SET full_name = $2,
+             phone = $3,
+             height = $4,
+             weight = $5,
+             emergency_contact_name = $6,
+             emergency_contact_phone = $7,
+             blood_group = $8,
+             medical_notes = $9,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, login_id, full_name, phone, height, weight,
+                   emergency_contact_name, emergency_contact_phone,
+                   blood_group, medical_notes, updated_at`,
+        [
+          id,
+          input.fullName.trim(),
+          input.phone?.trim() ?? "",
+          input.height?.trim() ?? "",
+          input.weight?.trim() ?? "",
+          input.emergencyContactName?.trim() ?? "",
+          input.emergencyContactPhone?.trim() ?? "",
+          input.bloodGroup?.trim() ?? "",
+          input.medicalNotes?.trim() ?? "",
+        ]
+      );
+      return res.rows[0] ? mapVictimRow(res.rows[0]) : null;
+    } catch {
+      // Fall back to local store
+    }
+  }
+
+  const store = readLocalStore();
+  const idx = store.victims.findIndex((v) => v.id === id);
+  if (idx === -1) return null;
+  store.victims[idx] = {
+    ...store.victims[idx],
+    fullName: input.fullName.trim(),
+    phone: input.phone?.trim() ?? "",
+    height: input.height?.trim() ?? "",
+    weight: input.weight?.trim() ?? "",
+    emergencyContactName: input.emergencyContactName?.trim() ?? "",
+    emergencyContactPhone: input.emergencyContactPhone?.trim() ?? "",
+    bloodGroup: input.bloodGroup?.trim() ?? "",
+    medicalNotes: input.medicalNotes?.trim() ?? "",
+    updatedAt: new Date().toISOString(),
+  };
+  writeLocalStore(store);
+  return stripVictimPassword(store.victims[idx]);
 }
