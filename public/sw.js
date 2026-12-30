@@ -1,6 +1,7 @@
-const CACHE_NAME = "geo-rescue-static-v2";
+const CACHE_NAME = "geo-rescue-static-v3";
 const APP_SHELL = [
   "/",
+  "/responder",
   "/manifest.webmanifest",
   "/geo-rescue-icon.png",
   "/geo-rescue-logo.jpg",
@@ -42,6 +43,14 @@ self.addEventListener("fetch", (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(request).then((cached) => cached || caches.match("/")))
+      .catch(() =>
+        caches.match(request).then((cached) => {
+          if (cached) return cached;
+          if (request.mode === "navigate") {
+            return caches.match("/").then((shell) => shell || Response.error());
+          }
+          return Response.error();
+        })
+      )
   );
 });

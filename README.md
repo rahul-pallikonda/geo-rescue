@@ -1,6 +1,6 @@
 # Geo Rescue
 
-**Geo Rescue** is a low-signal-resilient emergency & disaster response web application with **separate Victim and Responder portals**, built with **React + TypeScript (Vite)**, **Express.js**, **Leaflet / OpenStreetMap**, **IndexedDB**, and **PostgreSQL + PostGIS (GiST R-tree spatial indexing)**.
+**Geo Rescue** is a low-signal-resilient emergency & disaster response web application with **separate Victim and Responder portals**, built with **React + TypeScript (Vite)**, **Express.js**, **Leaflet / OpenStreetMap**, **IndexedDB**, and **PostgreSQL (`cube` + `earthdistance` GiST spatial indexing)**.
 
 ## Two Separate Sites (Sharing One Spatial Backend)
 
@@ -15,7 +15,7 @@
    - Default seeded responder accounts (password: `rescue123`): `RES-ALPHA`, `RES-MED1`, `RES-BOAT1`, `RES-FIRE1`.
    - Dedicated operational dashboard with live stats (`Pending`, `Critical Active`, `Dispatched`, `Rescued`), blinking red victim SOS map pins, and 5-second auto-refresh.
    - **Operational Map & Incident Feed:** Shows all incoming SOS alerts (including alerts synced from offline victim devices), severity/status filters, registered unit selection, and `Dispatch` / `Mark Rescued` controls.
-   - **PostgreSQL + PostGIS Setup Tab:** Instructions for connecting PostgreSQL + PostGIS.
+   - **PostgreSQL Spatial Setup Tab:** Instructions for connecting PostgreSQL (`cube` + `earthdistance`).
 
 ---
 
@@ -31,9 +31,9 @@ npm run dev
 
 ---
 
-## Connecting PostgreSQL 19 (GiST Spatial Index)
+## Connecting PostgreSQL (`cube` + `earthdistance` GiST Spatial Index)
 
-Geo Rescue uses PostgreSQL 19's built-in `cube` + `earthdistance` **GiST spatial index** (`db/schema.sql`) and automatically initializes the tables, spatial indexes, and seed shelters on startup — no extra PostGIS download is required.
+Geo Rescue uses PostgreSQL's built-in `cube` + `earthdistance` **GiST spatial index** (`db/schema.sql`) and automatically initializes the tables, spatial indexes, and seed shelters on startup — no separate PostGIS installation is required.
 
 1. Open `.env.local` and replace `YOUR_PASSWORD` with your PostgreSQL `postgres` user password:
    ```env

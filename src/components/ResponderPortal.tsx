@@ -85,6 +85,7 @@ export default function ResponderPortal({
     useState<MapHighlightTarget | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [onlyMyRoleAlerts, setOnlyMyRoleAlerts] = useState(false);
@@ -341,6 +342,7 @@ export default function ResponderPortal({
   }
 
   async function handleUpdateStatus(id: string, status: IncidentStatus) {
+    setActionError(null);
     const res = await fetch(`/api/sos/${encodeURIComponent(id)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -350,15 +352,23 @@ export default function ResponderPortal({
           status === "dispatched" ? unitName.trim() || "Rapid Unit Alpha-1" : undefined,
       }),
     });
-    if (res.ok) {
-      if (status === "rescued" && activeRoute?.incidentId === id) {
-        setActiveRoute(null);
-      }
-      await loadData();
+    if (res.status === 401) {
+      onLogout();
+      return;
     }
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      setActionError(err.error ?? "Could not update incident status.");
+      return;
+    }
+    if (status === "rescued" && activeRoute?.incidentId === id) {
+      setActiveRoute(null);
+    }
+    await loadData();
   }
 
   async function handleDeleteRescued(id: string) {
+    setActionError(null);
     setDeletingId(id);
     try {
       const res = await fetch(`/api/sos/${encodeURIComponent(id)}`, {
@@ -368,10 +378,13 @@ export default function ResponderPortal({
         onLogout();
         return;
       }
-      if (res.ok) {
-        setConfirmDeleteId(null);
-        await loadData();
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(err.error ?? "Could not delete rescued incident.");
+        return;
       }
+      setConfirmDeleteId(null);
+      await loadData();
     } finally {
       setDeletingId(null);
     }
@@ -435,6 +448,7 @@ export default function ResponderPortal({
   );
 
   function renderIncidentCard(inc: SosIncident, allowNavigate = true) {
+    const canRescue = isAlertRelevantToRole(inc.emergencyType, responder.role);
     const telHref = getCallablePhoneHref(inc.contactPhone);
     const iceTelHref = getCallablePhoneHref(inc.emergencyContactPhone);
     const hasPersonalDetails = Boolean(
@@ -495,6 +509,12 @@ export default function ResponderPortal({
               <button
                 type="button"
                 className="btn"
+                disabled={!canRescue}
+                title={
+                  canRescue
+                    ? "Navigate to this incident"
+                    : `Only ${describePrimaryTarget(inc.emergencyType)} / Command HQ can handle ${inc.emergencyType}`
+                }
                 style={{ padding: "4px 9px", fontSize: "0.75rem" }}
                 onClick={() => {
                   setActiveTab("dispatch");
@@ -638,30 +658,43 @@ export default function ResponderPortal({
           className="incident-actions"
           style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}
         >
-          {telHref && (
-            <a
-              href={telHref}
-              className="btn btn-success"
-              style={{ textDecoration: "none" }}
-            >
-              <PhoneCall size={15} />
-              Call {inc.contactPhone.trim()}
-            </a>
-          )}
-          {iceTelHref && (
-            <a
-              href={iceTelHref}
-              className="btn btn-warning"
-              style={{ textDecoration: "none" }}
-            >
-              <PhoneCall size={15} />
-              Call ICE ({inc.emergencyContactPhone?.trim()})
-            </a>
-          )}
+          {telHref &&
+            (canRescue ? (
+              <a
+                href={telHref}
+                className="btn btn-success"
+                style={{ textDecoration: "none" }}
+              >
+                <PhoneCall size={15} />
+                Call {inc.contactPhone.trim()}
+              </a>
+            ) : (
+              <button type="button" className="btn" disabled>
+                <PhoneCall size={15} />
+                Call {inc.contactPhone.trim()}
+              </button>
+            ))}
+          {iceTelHref &&
+            (canRescue ? (
+              <a
+                href={iceTelHref}
+                className="btn btn-warning"
+                style={{ textDecoration: "none" }}
+              >
+                <PhoneCall size={15} />
+                Call ICE ({inc.emergencyContactPhone?.trim()})
+              </a>
+            ) : (
+              <button type="button" className="btn" disabled>
+                <PhoneCall size={15} />
+                Call ICE ({inc.emergencyContactPhone?.trim()})
+              </button>
+            ))}
           {inc.status === "pending" && (
             <button
               type="button"
               className="btn btn-warning"
+              disabled={!canRescue}
               onClick={() => handleUpdateStatus(inc.id, "dispatched")}
             >
               Dispatch {unitName || "Unit"}
@@ -671,6 +704,7 @@ export default function ResponderPortal({
             <button
               type="button"
               className="btn btn-success"
+              disabled={!canRescue}
               onClick={() => handleUpdateStatus(inc.id, "rescued")}
             >
               <CheckCircle2 size={15} />
@@ -683,7 +717,7 @@ export default function ResponderPortal({
                 <button
                   type="button"
                   className="btn btn-danger"
-                  disabled={deletingId === inc.id}
+                  disabled={!canRescue || deletingId === inc.id}
                   onClick={() => handleDeleteRescued(inc.id)}
                 >
                   <Trash2 size={15} />
@@ -702,6 +736,7 @@ export default function ResponderPortal({
               <button
                 type="button"
                 className="btn"
+                disabled={!canRescue}
                 style={{
                   borderColor: "#fca5a5",
                   color: "#dc2626",
@@ -714,6 +749,12 @@ export default function ResponderPortal({
             )
           )}
         </div>
+        {!canRescue && (
+          <div className="muted" style={{ marginTop: 8, fontSize: "0.78rem" }}>
+            Handled by <strong>{describePrimaryTarget(inc.emergencyType)}</strong>{" "}
+            — rescue options disabled for {ROLE_LABEL[responder.role]}.
+          </div>
+        )}
       </div>
     );
   }
@@ -876,6 +917,25 @@ export default function ResponderPortal({
       </nav>
 
       <main className="main-content">
+        {actionError && (
+          <div
+            className="banner"
+            style={{
+              borderColor: "#f87171",
+              background: "#fef2f2",
+              color: "#991b1b",
+            }}
+          >
+            <span>{actionError}</span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setActionError(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         {activeTab === "dispatch" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             {gpsPermission !== "granted" && (
@@ -1005,8 +1065,13 @@ export default function ResponderPortal({
                 <button
                   type="button"
                   className="btn btn-danger"
+                  disabled={stats.targetedPending === 0}
                   onClick={() => {
-                    const newest = incidents.find((i) => i.status === "pending");
+                    const newest = incidents.find(
+                      (i) =>
+                        i.status === "pending" &&
+                        isAlertRelevantToRole(i.emergencyType, responder.role)
+                    );
                     if (newest) {
                       handleNavigateToIncident(newest);
                     }
@@ -1551,16 +1616,19 @@ export default function ResponderPortal({
         {activeTab === "database" && (
           <section className="card">
             <h2 className="card-title">
-              <span>Connecting PostgreSQL 19 (GiST Spatial Index)</span>
+              <span>
+                Connecting PostgreSQL (<code>cube</code> +{" "}
+                <code>earthdistance</code> GiST Spatial Index)
+              </span>
             </h2>
             <p className="muted">
               Both the Victim site (<code>/</code>) and Responder site (
               <code>/responder</code>) share the same backend API and database.
-              Geo Rescue uses PostgreSQL 19&apos;s built-in <code>cube</code>{" "}
-              + <code>earthdistance</code> <strong>GiST spatial indexes</strong>{" "}
-              (no separate PostGIS download needed) and automatically creates
-              tables and indexes on startup. Just set your password in{" "}
-              <code>.env.local</code>:
+              Geo Rescue uses PostgreSQL&apos;s built-in <code>cube</code> +{" "}
+              <code>earthdistance</code> <strong>GiST spatial indexes</strong>{" "}
+              for point-radius lookups (separate PostGIS extension not
+              required) and automatically creates tables and indexes on
+              startup. Just set your password in <code>.env.local</code>:
             </p>
             <pre className="code-block">
               {`# .env.local\nDATABASE_URL=postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5432/postgres`}

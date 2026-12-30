@@ -106,6 +106,16 @@ export interface ResponderProfile {
   distanceKm?: number;
 }
 
+export interface NearbyResponder {
+  id: string;
+  unitName: string;
+  role: ResponderRole;
+  status: ResponderUnitStatus;
+  lat: number;
+  lng: number;
+  distanceKm?: number;
+}
+
 export interface VictimProfile {
   id: string;
   loginId: string;

@@ -11,7 +11,30 @@ export interface QueuedSosItem {
   attempts: number;
   lastError?: string;
   queuedAt: string;
+  nextRetryAt?: string;
+  failedPermanently?: boolean;
 }
+
+class SosHttpError extends Error {
+  readonly status: number;
+  readonly retryable: boolean;
+
+  constructor(status: number, message: string, retryable: boolean) {
+    super(message);
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+
+function computeBackoffMs(attempts: number): number {
+  return Math.min(60_000, 2_000 * 2 ** Math.min(Math.max(0, attempts - 1), 5));
+}
+
+let activeFlushPromise: Promise<{
+  syncedCount: number;
+  remainingCount: number;
+  syncedIncidents: SosIncident[];
+}> | null = null;
 
 export interface CachedResourcesRecord {
   key: string;
@@ -44,7 +67,8 @@ function openOfflineDb(): Promise<IDBDatabase> {
 
 export async function enqueueSosLocally(
   payload: CreateSosInput,
-  lastError?: string
+  lastError?: string,
+  options: { attempts?: number; nextRetryAt?: string } = {}
 ): Promise<QueuedSosItem> {
   const item: QueuedSosItem = {
     clientId: payload.clientId,
@@ -53,9 +77,10 @@ export async function enqueueSosLocally(
       queuedOffline: true,
       clientCreatedAt: payload.clientCreatedAt ?? new Date().toISOString(),
     },
-    attempts: 1,
+    attempts: options.attempts ?? 1,
     lastError,
     queuedAt: new Date().toISOString(),
+    nextRetryAt: options.nextRetryAt,
   };
 
   const db = await openOfflineDb();
@@ -100,20 +125,30 @@ export async function removeQueuedSosItem(clientId: string): Promise<void> {
 
 export async function updateQueuedAttempt(
   item: QueuedSosItem,
-  lastError: string
-): Promise<void> {
+  lastError: string,
+  options: { permanent?: boolean } = {}
+): Promise<QueuedSosItem> {
+  const nextAttempts = item.attempts + 1;
+  const permanent = Boolean(options.permanent);
+  const updated: QueuedSosItem = {
+    ...item,
+    attempts: nextAttempts,
+    lastError,
+    failedPermanently: permanent,
+    nextRetryAt: permanent
+      ? undefined
+      : new Date(Date.now() + computeBackoffMs(nextAttempts)).toISOString(),
+  };
+
   const db = await openOfflineDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_QUEUE, "readwrite");
-    tx.objectStore(STORE_QUEUE).put({
-      ...item,
-      attempts: item.attempts + 1,
-      lastError,
-    });
+    tx.objectStore(STORE_QUEUE).put(updated);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
   db.close();
+  return updated;
 }
 
 export async function cacheNearbyResources(
@@ -179,7 +214,18 @@ export async function postSosWithTimeout(
       signal: controller.signal,
     });
     if (!res.ok) {
-      throw new Error(`Server responded ${res.status}`);
+      let detail = `Server responded ${res.status}`;
+      try {
+        const errBody = (await res.json()) as { error?: string };
+        if (errBody?.error) {
+          detail = errBody.error;
+        }
+      } catch {
+        // Ignore non-JSON error bodies
+      }
+      const retryable =
+        res.status >= 500 || res.status === 408 || res.status === 429;
+      throw new SosHttpError(res.status, detail, retryable);
     }
     return (await res.json()) as {
       incident: SosIncident;
@@ -217,8 +263,14 @@ export async function dispatchOrQueueSos(
     return { mode: "queued", queuedItem, reason };
   }
 
+  // Write-ahead queue save before attempting network send so abrupt tab/power loss preserves the SOS
+  const pendingItem = await enqueueSosLocally(payload, "Sending...", {
+    attempts: 0,
+  });
+
   try {
     const result = await postSosWithTimeout(payload, options.timeoutMs ?? 4500);
+    await removeQueuedSosItem(payload.clientId);
     return {
       mode: "sent",
       incident: result.incident,
@@ -227,17 +279,23 @@ export async function dispatchOrQueueSos(
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Weak signal timeout";
-    const queuedItem = await enqueueSosLocally(payload, message);
+    const permanent = err instanceof SosHttpError && !err.retryable;
+    const queuedItem = await updateQueuedAttempt(pendingItem, message, {
+      permanent,
+    });
     return {
       mode: "queued",
       queuedItem,
-      reason: `Network unstable (${message}) — saved locally for auto-sync`,
+      reason: permanent
+        ? `Rejected by server (${message})`
+        : `Network unstable (${message}) — saved locally for auto-sync`,
     };
   }
 }
 
 export async function flushOfflineSosQueue(options: {
   simulateLowSignal?: boolean;
+  force?: boolean;
 } = {}): Promise<{
   syncedCount: number;
   remainingCount: number;
@@ -255,27 +313,48 @@ export async function flushOfflineSosQueue(options: {
     };
   }
 
-  const items = await getQueuedSosItems();
-  const syncedIncidents: SosIncident[] = [];
-
-  for (const item of items) {
-    try {
-      const res = await postSosWithTimeout(
-        { ...item.payload, queuedOffline: true },
-        6000
-      );
-      await removeQueuedSosItem(item.clientId);
-      syncedIncidents.push(res.incident);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Sync failed";
-      await updateQueuedAttempt(item, msg);
-    }
+  if (activeFlushPromise) {
+    return activeFlushPromise;
   }
 
-  const remaining = await getQueuedSosItems();
-  return {
-    syncedCount: syncedIncidents.length,
-    remainingCount: remaining.length,
-    syncedIncidents,
-  };
+  activeFlushPromise = (async () => {
+    const items = await getQueuedSosItems();
+    const syncedIncidents: SosIncident[] = [];
+    const nowMs = Date.now();
+
+    for (const item of items) {
+      if (!options.force) {
+        if (item.failedPermanently) continue;
+        if (item.nextRetryAt && new Date(item.nextRetryAt).getTime() > nowMs) {
+          continue;
+        }
+      }
+
+      try {
+        const res = await postSosWithTimeout(
+          { ...item.payload, queuedOffline: true },
+          6000
+        );
+        await removeQueuedSosItem(item.clientId);
+        syncedIncidents.push(res.incident);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Sync failed";
+        const permanent = err instanceof SosHttpError && !err.retryable;
+        await updateQueuedAttempt(item, msg, { permanent });
+      }
+    }
+
+    const remaining = await getQueuedSosItems();
+    return {
+      syncedCount: syncedIncidents.length,
+      remainingCount: remaining.length,
+      syncedIncidents,
+    };
+  })();
+
+  try {
+    return await activeFlushPromise;
+  } finally {
+    activeFlushPromise = null;
+  }
 }

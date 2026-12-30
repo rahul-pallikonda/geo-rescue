@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import L from "leaflet";
 import {
+  NearbyResponder,
   RescueResource,
   ResponderProfile,
   ResponderRole,
@@ -24,7 +25,7 @@ interface RescueMapProps {
   resources: RescueResource[];
   incidents: SosIncident[];
   queuedItems: QueuedSosItem[];
-  responders?: ResponderProfile[];
+  responders?: Array<ResponderProfile | NearbyResponder>;
   navigationRoute?: NavigationRoute | null;
   highlightedTarget?: MapHighlightTarget | null;
   locationLabel?: string;
@@ -216,19 +217,30 @@ export default function RescueMap({
 
     for (const unit of responders) {
       const unitColor = RESPONDER_ROLE_COLOR[unit.role] ?? "#a855f7";
-      const badgeText = escapeHtml(unit.badgeCode);
+      const badgeCode =
+        "badgeCode" in unit && typeof unit.badgeCode === "string"
+          ? unit.badgeCode
+          : "";
+      const fullName =
+        "fullName" in unit && typeof unit.fullName === "string"
+          ? unit.fullName
+          : "";
+      const glyph = badgeCode
+        ? escapeHtml(badgeCode.slice(4, 5) || "R")
+        : escapeHtml(unit.role.slice(0, 1).toUpperCase() || "R");
       const unitIcon = L.divIcon({
         className: "sos-beacon-icon",
-        html: `<div style="width:22px;height:22px;border-radius:6px;background:${unitColor};border:2px solid #fff;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#090e1a;box-shadow:0 2px 8px rgba(0,0,0,0.45);transform:rotate(45deg);"><span style="transform:rotate(-45deg);">${badgeText.slice(4, 5) || "R"}</span></div>`,
+        html: `<div style="width:22px;height:22px;border-radius:6px;background:${unitColor};border:2px solid #fff;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#090e1a;box-shadow:0 2px 8px rgba(0,0,0,0.45);transform:rotate(45deg);"><span style="transform:rotate(-45deg);">${glyph}</span></div>`,
         iconSize: [22, 22],
         iconAnchor: [11, 11],
       });
       const marker = L.marker([unit.lat, unit.lng], { icon: unitIcon })
         .bindPopup(
           `<strong>${escapeHtml(unit.unitName)}</strong><br/>
-          <span>Badge: ${badgeText} · ${escapeHtml(unit.role.replace("_", " "))}</span><br/>
-          <span>Lead: ${escapeHtml(unit.fullName)}</span><br/>
-          <span>Base: ${unit.lat.toFixed(4)}, ${unit.lng.toFixed(4)}</span>
+          <span>Role: ${escapeHtml(unit.role.replace("_", " "))} · Status: ${escapeHtml(unit.status)}</span>
+          ${badgeCode ? `<br/><span>Badge: ${escapeHtml(badgeCode)}</span>` : ""}
+          ${fullName ? `<br/><span>Lead: ${escapeHtml(fullName)}</span>` : ""}
+          <br/><span>Base: ${unit.lat.toFixed(4)}, ${unit.lng.toFixed(4)}</span>
           ${unit.distanceKm !== undefined ? `<br/><span>Distance: ${unit.distanceKm} km</span>` : ""}`
         )
         .addTo(layers);

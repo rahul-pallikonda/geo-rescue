@@ -17,7 +17,6 @@ import {
   Sparkles,
   Square,
   Trash2,
-  Upload,
   UserCheck,
   UserPlus,
   Wifi,
@@ -27,12 +26,14 @@ import RescueMap, { MapHighlightTarget } from "./RescueMap";
 import VictimProfilePanel from "./VictimProfilePanel";
 import {
   EmergencyType,
+  NearbyResponder,
   RescueResource,
   Severity,
   SosIncident,
   StorageBackend,
   VictimProfile,
 } from "@/lib/types";
+import { ROLE_LABEL } from "@/lib/notifications";
 import {
   QueuedSosItem,
   cacheNearbyResources,
@@ -47,7 +48,6 @@ import {
   OFFLINE_EMERGENCY_GUIDES,
 } from "@/lib/emergencyGuides";
 import {
-  MAX_VOICE_DATA_LENGTH,
   MAX_VOICE_DURATION_SEC,
   formatAudioDuration,
   isSafeAudioDataUrl,
@@ -58,6 +58,7 @@ import { GeoFix, acquireAccuratePosition } from "@/lib/geolocation";
 type VictimTab = "sos" | "map" | "guides" | "features" | "profile";
 
 const VICTIM_PROFILE_STORAGE_KEY = "geo_rescue_victim_profile_v1";
+const CACHED_RESPONDERS_STORAGE_KEY = "geo_rescue_cached_responders_v1";
 
 const EMERGENCY_TYPES: Array<{ value: EmergencyType; label: string }> = [
   { value: "medical", label: "Medical" },
@@ -80,12 +81,12 @@ const APP_FEATURES = [
   },
   {
     id: "instant-sos",
-    title: "1-Tap Instant SOS & Detailed Reporting",
+    title: "1-Tap Instant SOS with Emergency Type",
     badge: "Fast SOS",
     tagClass: "critical",
     icon: Send,
     description:
-      "Send an emergency alert in one tap using your live GPS coordinates, or switch to Add Details to specify emergency type, severity, number of people, and landmark notes.",
+      "Pick your emergency type (Medical, Flood, Fire, Quake, Stranded, Other) and send an urgent SOS in one tap using your live GPS coordinates.",
   },
   {
     id: "voice-note",
@@ -94,7 +95,7 @@ const APP_FEATURES = [
     tagClass: "hospital",
     icon: Mic,
     description:
-      "Record a live voice note with your phone microphone—or upload an audio clip—compressed for low-signal connections so responders can hear your exact situation immediately.",
+      "Record a live voice note directly with your phone microphone, compressed for low-signal connections so responders can hear your exact situation immediately.",
   },
   {
     id: "photo",
@@ -112,7 +113,7 @@ const APP_FEATURES = [
     tagClass: "rescued",
     icon: PhoneCall,
     description:
-      "Enter your phone number in either Instant SOS or Add Details and responders receive a direct Call Victim button on both their dispatch cards and live map pins.",
+      "Enter your phone number on the SOS screen and responders receive a direct Call Victim button on both their dispatch cards and live map pins.",
   },
   {
     id: "spatial-map",
@@ -201,7 +202,6 @@ export default function VictimPortal() {
     Array<{ label: string; lat: number; lng: number }>
   >([]);
   const [searchingArea, setSearchingArea] = useState(false);
-  const [sosMode, setSosMode] = useState<"quick" | "detailed">("quick");
   const [victimProfile, setVictimProfile] = useState<VictimProfile | null>(null);
   const [attachProfileToSos, setAttachProfileToSos] = useState(true);
 
@@ -209,9 +209,6 @@ export default function VictimPortal() {
   const [reporterName, setReporterName] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [emergencyType, setEmergencyType] = useState<EmergencyType>("medical");
-  const [severity, setSeverity] = useState<Severity>("critical");
-  const [peopleCount, setPeopleCount] = useState(1);
-  const [notes, setNotes] = useState("");
   const [imageData, setImageData] = useState<string | undefined>(undefined);
   const [imageLabel, setImageLabel] = useState<string>("");
   const [voiceData, setVoiceData] = useState<string | undefined>(undefined);
@@ -231,6 +228,10 @@ export default function VictimPortal() {
 
   // Victim's own submitted/synced SOS receipts + nearby shelters
   const [resources, setResources] = useState<RescueResource[]>([]);
+  const [showNearbyResponders, setShowNearbyResponders] = useState(false);
+  const [nearbyResponders, setNearbyResponders] = useState<NearbyResponder[]>([]);
+  const [responderRoleFilter, setResponderRoleFilter] = useState<string>("all");
+  const [loadingResponders, setLoadingResponders] = useState(false);
   const [highlightedTarget, setHighlightedTarget] =
     useState<MapHighlightTarget | null>(null);
   const [mySentIncidents, setMySentIncidents] = useState<SosIncident[]>([]);
@@ -319,6 +320,67 @@ export default function VictimPortal() {
     }
   }, [lat, lng, radiusKm, categoryFilter, effectiveOffline]);
 
+  const loadNearbyResponders = useCallback(async () => {
+    if (!showNearbyResponders) return;
+
+    const readCachedResponders = () => {
+      try {
+        const raw = localStorage.getItem(CACHED_RESPONDERS_STORAGE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw) as NearbyResponder[];
+        return parsed
+          .map((u) => ({
+            ...u,
+            distanceKm: haversineKm(lat, lng, u.lat, u.lng),
+          }))
+          .filter(
+            (u) =>
+              (responderRoleFilter === "all" || u.role === responderRoleFilter) &&
+              (radiusKm >= 20000 || (u.distanceKm ?? 0) <= radiusKm)
+          )
+          .sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0));
+      } catch {
+        return [];
+      }
+    };
+
+    if (effectiveOffline) {
+      setNearbyResponders(readCachedResponders());
+      return;
+    }
+
+    setLoadingResponders(true);
+    try {
+      const params = new URLSearchParams({
+        lat: String(lat),
+        lng: String(lng),
+        radiusKm: String(radiusKm),
+        role: responderRoleFilter,
+      });
+      const res = await fetch(`/api/responders/nearby?${params.toString()}`);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          responders: NearbyResponder[];
+        };
+        setNearbyResponders(data.responders);
+        if (responderRoleFilter === "all" && radiusKm >= 25) {
+          try {
+            localStorage.setItem(
+              CACHED_RESPONDERS_STORAGE_KEY,
+              JSON.stringify(data.responders)
+            );
+          } catch {
+            // Ignore storage quota errors
+          }
+        }
+      }
+    } catch {
+      setNearbyResponders(readCachedResponders());
+    } finally {
+      setLoadingResponders(false);
+    }
+  }, [showNearbyResponders, lat, lng, radiusKm, responderRoleFilter, effectiveOffline]);
+
   const handleSyncQueue = useCallback(
     async (silent = false) => {
       if (effectiveOffline) {
@@ -333,7 +395,10 @@ export default function VictimPortal() {
 
       setSyncing(true);
       try {
-        const result = await flushOfflineSosQueue({ simulateLowSignal });
+        const result = await flushOfflineSosQueue({
+          simulateLowSignal,
+          force: !silent,
+        });
         await refreshQueue();
         if (result.syncedCount > 0) {
           setMySentIncidents((prev) => [
@@ -415,6 +480,10 @@ export default function VictimPortal() {
     loadHealth();
     loadResources();
   }, [loadHealth, loadResources]);
+
+  useEffect(() => {
+    void loadNearbyResponders();
+  }, [loadNearbyResponders]);
 
   useEffect(() => {
     if (!effectiveOffline && queuedItems.length > 0) {
@@ -686,7 +755,6 @@ export default function VictimPortal() {
       });
     }
 
-    setNotes("");
     setImageData(undefined);
     setImageLabel("");
     setVoiceData(undefined);
@@ -709,50 +777,12 @@ export default function VictimPortal() {
         reporterName:
           reporterName.trim() || victimProfile?.fullName || "Quick SOS Victim",
         contactPhone: contactPhone.trim() || victimProfile?.phone || "",
-        emergencyType: "other",
+        emergencyType,
         severity: "critical",
         peopleCount: 1,
-        notes: "Instant 1-tap location SOS (no form details entered)",
+        notes: `Instant SOS (${emergencyType.toUpperCase()})`,
         targetLat,
         targetLng,
-      });
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleSubmitSos(e: React.FormEvent) {
-    e.preventDefault();
-    if (isRecordingVoice) {
-      setBannerMessage({
-        text: "Please stop or cancel your voice recording before sending SOS.",
-        tone: "warning",
-      });
-      return;
-    }
-    if (!reporterName.trim()) {
-      setBannerMessage({
-        text: "Please enter your name or identifier so rescue teams can locate you.",
-        tone: "warning",
-      });
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const coords =
-        locationSourceRef.current === "default"
-          ? await resolveBestCoords()
-          : { targetLat: lat, targetLng: lng };
-      await submitSosPayload({
-        reporterName: reporterName.trim(),
-        contactPhone: contactPhone.trim(),
-        emergencyType,
-        severity,
-        peopleCount,
-        notes: notes.trim(),
-        targetLat: coords.targetLat,
-        targetLng: coords.targetLng,
       });
     } finally {
       setSubmitting(false);
@@ -923,71 +953,16 @@ export default function VictimPortal() {
       const msg =
         err instanceof Error ? err.message : "Microphone access denied";
       setBannerMessage({
-        text: `Could not start voice recording (${msg}). You can upload an audio clip instead.`,
+        text: `Could not start voice recording (${msg}). Please allow microphone access to record a voice message.`,
         tone: "warning",
       });
     }
   }
 
-  async function handleSelectAudioFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    if (!file.type.startsWith("audio/")) {
-      setBannerMessage({
-        text: "Please select an audio file (WebM, MP3, M4A, OGG, or WAV).",
-        tone: "warning",
-      });
-      return;
-    }
-    try {
-      const dataUrl = await readBlobAsDataUrl(file);
-      if (dataUrl.length > MAX_VOICE_DATA_LENGTH) {
-        setBannerMessage({
-          text: "Audio file is too large for low-signal transmission (max ~1.1 MB). Try a shorter clip.",
-          tone: "warning",
-        });
-        return;
-      }
-      if (!isSafeAudioDataUrl(dataUrl)) {
-        setBannerMessage({
-          text: "Unsupported audio format. Please record directly or choose WebM/MP3/M4A/OGG/WAV.",
-          tone: "warning",
-        });
-        return;
-      }
-
-      const probedDuration = await new Promise<number | undefined>((resolve) => {
-        const audioEl = document.createElement("audio");
-        audioEl.preload = "metadata";
-        audioEl.onloadedmetadata = () => {
-          const d = audioEl.duration;
-          resolve(Number.isFinite(d) && d > 0 ? Math.round(d) : undefined);
-        };
-        audioEl.onerror = () => resolve(undefined);
-        audioEl.src = dataUrl;
-      });
-
-      const approxKb = Math.max(1, Math.round((dataUrl.length * 0.75) / 1024));
-      setVoiceData(dataUrl);
-      setVoiceDurationSec(probedDuration);
-      setVoiceLabel(
-        `${file.name}${probedDuration ? ` · ${formatAudioDuration(probedDuration)}` : ""} (~${approxKb} KB)`
-      );
-    } catch {
-      setBannerMessage({
-        text: "Unable to read that audio file.",
-        tone: "warning",
-      });
-    }
-  }
-
-  function renderVoiceField(inputId: string, labelText: string) {
+  function renderVoiceField(labelText: string) {
     return (
       <div className="form-group">
-        <label className="form-label" htmlFor={inputId}>
-          {labelText}
-        </label>
+        <span className="form-label">{labelText}</span>
         <div
           className="media-action-row"
           style={{
@@ -1007,21 +982,6 @@ export default function VictimPortal() {
                 <Mic size={15} />
                 {voiceData ? "Re-record Voice" : "Record Voice Message"}
               </button>
-              <label
-                htmlFor={inputId}
-                className="btn"
-                style={{ cursor: "pointer" }}
-              >
-                <Upload size={14} />
-                Upload Audio
-              </label>
-              <input
-                id={inputId}
-                type="file"
-                accept="audio/*"
-                onChange={handleSelectAudioFile}
-                style={{ display: "none" }}
-              />
               {voiceData && (
                 <button
                   type="button"
@@ -1330,134 +1290,17 @@ export default function VictimPortal() {
             <section className="card victim-pane-sos">
               <div className="card-title">
                 <span>Send Emergency SOS</span>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button
-                    type="button"
-                    className={`type-chip ${sosMode === "quick" ? "selected" : ""}`}
-                    style={{ padding: "5px 10px" }}
-                    onClick={() => setSosMode("quick")}
-                  >
-                    Instant SOS
-                  </button>
-                  <button
-                    type="button"
-                    className={`type-chip ${sosMode === "detailed" ? "selected" : ""}`}
-                    style={{ padding: "5px 10px" }}
-                    onClick={() => setSosMode("detailed")}
-                  >
-                    Add Details
-                  </button>
-                </div>
               </div>
 
-              {sosMode === "quick" ? (
-                <div>
-                  <p className="muted" style={{ marginTop: 0 }}>
-                    No form needed — grabs your present GPS location
-                    ({lat.toFixed(4)}, {lng.toFixed(4)}) and sends an urgent
-                    critical alert immediately (or queues offline at 0–1 bar).
-                  </p>
+              <div>
+                <p className="muted" style={{ marginTop: 0 }}>
+                  Select emergency type and tap Send — grabs your present GPS
+                  location ({lat.toFixed(4)}, {lng.toFixed(4)}) immediately (or
+                  queues offline at 0–1 bar).
+                </p>
 
-                  <div className="form-group">
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 8,
-                        flexWrap: "wrap",
-                        marginBottom: 8,
-                      }}
-                    >
-                      <span className="form-label" style={{ margin: 0 }}>
-                        Present Location ({gpsStatus})
-                      </span>
-                      <div style={{ display: "flex", gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: "4px 10px", fontSize: "0.78rem" }}
-                          onClick={handleDetectGps}
-                        >
-                          <MapPin size={13} />
-                          Refresh GPS
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: "4px 10px", fontSize: "0.78rem" }}
-                          onClick={() => setActiveTab("map")}
-                        >
-                          <Search size={13} />
-                          Search / Pin on Map
-                        </button>
-                      </div>
-                    </div>
-                    {(locationSource === "default" ||
-                      (gpsAccuracyMeters !== null && gpsAccuracyMeters > 500)) && (
-                      <div
-                        style={{
-                          padding: "8px 10px",
-                          borderRadius: 10,
-                          border: "1px solid #f59e0b",
-                          background: "#fffbeb",
-                          color: "#92400e",
-                          fontSize: "0.8rem",
-                          marginBottom: 8,
-                        }}
-                      >
-                        {locationSource === "default"
-                          ? "GPS is not locked yet — tap Refresh GPS (allow location access) or Search / Pin on Map to set your exact village/area."
-                          : `Browser returned a coarse network/IP location (±${gpsAccuracyMeters}m), which may show the nearest city hub instead of your village. Step outdoors for GPS or tap Search / Pin on Map.`}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="contact-phone-quick">
-                      Phone Number (Optional — lets responders call you)
-                    </label>
-                    <input
-                      id="contact-phone-quick"
-                      type="tel"
-                      className="input"
-                      placeholder="+91-98..."
-                      value={contactPhone}
-                      onChange={(e) => setContactPhone(e.target.value)}
-                    />
-                  </div>
-
-                  {renderPhotoField(
-                    "sos-image-quick",
-                    "Optional Photo (Auto-compressed for low signal)"
-                  )}
-
-                  {renderVoiceField(
-                    "sos-voice-quick",
-                    "Optional Voice Message (Up to 45s, works offline)"
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={submitting || isRecordingVoice}
-                    onClick={handleInstantSos}
-                    className="btn btn-danger sos-submit"
-                    style={{ padding: "16px", fontSize: "1.02rem" }}
-                  >
-                    <Send size={18} />
-                    {isRecordingVoice
-                      ? "Stop Recording to Send SOS"
-                      : submitting
-                        ? "Sending Location..."
-                        : effectiveOffline
-                          ? "Queue Instant SOS Offline"
-                          : "Send Present Location SOS Now"}
-                  </button>
-                </div>
-              ) : (
-                <form onSubmit={handleSubmitSos}>
                 <div className="form-group">
-                  <label className="form-label">Emergency Type</label>
+                  <span className="form-label">Emergency Type</span>
                   <div className="type-grid">
                     {EMERGENCY_TYPES.map((t) => (
                       <button
@@ -1474,174 +1317,90 @@ export default function VictimPortal() {
                   </div>
                 </div>
 
-                <div className="row-2">
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="reporter-name">
-                      Your Name / ID *
-                    </label>
-                    <input
-                      id="reporter-name"
-                      className="input"
-                      placeholder="e.g., Arjun K."
-                      value={reporterName}
-                      onChange={(e) => setReporterName(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="contact-phone">
-                      Phone (optional)
-                    </label>
-                    <input
-                      id="contact-phone"
-                      type="tel"
-                      className="input"
-                      placeholder="+91-98..."
-                      value={contactPhone}
-                      onChange={(e) => setContactPhone(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div className="row-2">
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="severity">
-                      Severity
-                    </label>
-                    <select
-                      id="severity"
-                      className="select"
-                      value={severity}
-                      onChange={(e) => setSeverity(e.target.value as Severity)}
-                    >
-                      <option value="critical">Critical (Life-Threatening)</option>
-                      <option value="high">High (Urgent Rescue)</option>
-                      <option value="medium">Medium (Need Shelter / Aid)</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="people-count">
-                      People Needing Help
-                    </label>
-                    <input
-                      id="people-count"
-                      type="number"
-                      min={1}
-                      max={500}
-                      className="input"
-                      value={peopleCount}
-                      onChange={(e) =>
-                        setPeopleCount(Math.max(1, Number(e.target.value) || 1))
-                      }
-                    />
-                  </div>
-                </div>
-
                 <div className="form-group">
                   <div
                     style={{
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
-                      marginBottom: 6,
+                      gap: 8,
+                      flexWrap: "wrap",
+                      marginBottom: 8,
                     }}
                   >
                     <span className="form-label" style={{ margin: 0 }}>
-                      GPS Location ({gpsStatus})
+                      Present Location ({gpsStatus})
                     </span>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ padding: "4px 10px", fontSize: "0.78rem" }}
-                        onClick={handleDetectGps}
-                      >
-                        <MapPin size={13} />
-                        Use My GPS
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ padding: "4px 10px", fontSize: "0.78rem" }}
-                        onClick={() => setActiveTab("map")}
-                      >
-                        <Search size={13} />
-                        Search / Pin
-                      </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+                      onClick={handleDetectGps}
+                    >
+                      <MapPin size={13} />
+                      Refresh GPS
+                    </button>
+                  </div>
+                  {(locationSource === "default" ||
+                    (gpsAccuracyMeters !== null && gpsAccuracyMeters > 500)) && (
+                    <div
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: 10,
+                        border: "1px solid #f59e0b",
+                        background: "#fffbeb",
+                        color: "#92400e",
+                        fontSize: "0.8rem",
+                        marginBottom: 8,
+                      }}
+                    >
+                      {locationSource === "default"
+                        ? "GPS is not locked yet — tap Refresh GPS (allow location access) or set your location on the map."
+                        : `Browser returned a coarse network/IP location (±${gpsAccuracyMeters}m), which may show the nearest city hub instead of your village. Step outdoors and tap Refresh GPS, or adjust your pin on the map.`}
                     </div>
-                  </div>
-                  <div className="row-2">
-                    <input
-                      aria-label="Latitude"
-                      className="input"
-                      type="number"
-                      step="0.000001"
-                      value={lat}
-                      onChange={(e) => {
-                        locationSourceRef.current = "manual";
-                        setLocationSource("manual");
-                        setGpsAccuracyMeters(null);
-                        setGpsStatus("Manual coordinates entered");
-                        setLat(Number(e.target.value));
-                      }}
-                    />
-                    <input
-                      aria-label="Longitude"
-                      className="input"
-                      type="number"
-                      step="0.000001"
-                      value={lng}
-                      onChange={(e) => {
-                        locationSourceRef.current = "manual";
-                        setLocationSource("manual");
-                        setGpsAccuracyMeters(null);
-                        setGpsStatus("Manual coordinates entered");
-                        setLng(Number(e.target.value));
-                      }}
-                    />
-                  </div>
+                  )}
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label" htmlFor="notes">
-                    Situation / Landmark Notes
+                  <label className="form-label" htmlFor="contact-phone-quick">
+                    Phone Number (Optional — lets responders call you)
                   </label>
-                  <textarea
-                    id="notes"
-                    rows={3}
-                    className="textarea"
-                    placeholder="e.g., 2nd floor trapped by floodwater, roof access clear"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
+                  <input
+                    id="contact-phone-quick"
+                    type="tel"
+                    className="input"
+                    placeholder="+91-98..."
+                    value={contactPhone}
+                    onChange={(e) => setContactPhone(e.target.value)}
                   />
                 </div>
 
                 {renderPhotoField(
-                  "sos-image",
-                  "Attach Scene / Injury Photo (Optional — auto-compressed for 1-bar)"
+                  "sos-image-quick",
+                  "Optional Photo (Auto-compressed for low signal)"
                 )}
 
                 {renderVoiceField(
-                  "sos-voice",
-                  "Attach Victim Voice Message (Optional — up to 45s, saved offline)"
+                  "Optional Voice Message (Record up to 45s, works offline)"
                 )}
 
                 <button
-                  type="submit"
+                  type="button"
                   disabled={submitting || isRecordingVoice}
+                  onClick={handleInstantSos}
                   className="btn btn-danger sos-submit"
+                  style={{ padding: "16px", fontSize: "1.02rem" }}
                 >
-                  <Send size={17} />
+                  <Send size={18} />
                   {isRecordingVoice
                     ? "Stop Recording to Send SOS"
                     : submitting
-                      ? "Sending / Queuing..."
+                      ? "Sending Location..."
                       : effectiveOffline
-                        ? "Save SOS Offline (Auto-Sends on Signal)"
-                        : "Send Emergency SOS Now"}
+                        ? "Queue Instant SOS Offline"
+                        : "Send Present Location SOS Now"}
                 </button>
-              </form>
-              )}
+              </div>
 
               {(queuedItems.length > 0 || mySentIncidents.length > 0) && (
                 <div style={{ marginTop: 16 }}>
@@ -1656,8 +1415,11 @@ export default function VictimPortal() {
                           {q.payload.emergencyType.toUpperCase()}
                         </strong>
                         <div className="muted" style={{ marginTop: 4 }}>
-                          Waiting for signal · Saved at{" "}
-                          {new Date(q.queuedAt).toLocaleTimeString()}
+                          {q.failedPermanently
+                            ? `Sync paused (${q.lastError ?? "Invalid SOS data"})`
+                            : `Waiting for signal · Saved at ${new Date(q.queuedAt).toLocaleTimeString()}${
+                                q.attempts > 1 ? ` · Attempt ${q.attempts}` : ""
+                              }`}
                         </div>
                         {q.payload.imageData && (
                           <img
@@ -1773,6 +1535,18 @@ export default function VictimPortal() {
                     <option value={50}>Within 50 km</option>
                     <option value={20000}>All Registered Stations</option>
                   </select>
+
+                  <button
+                    type="button"
+                    className={`btn ${showNearbyResponders ? "btn-success" : ""}`}
+                    style={{ padding: "5px 10px", fontSize: "0.82rem", minHeight: 34 }}
+                    onClick={() => setShowNearbyResponders((prev) => !prev)}
+                  >
+                    <Compass size={14} />
+                    {showNearbyResponders
+                      ? `Near Responders (${nearbyResponders.length})`
+                      : "Near Responders"}
+                  </button>
                 </div>
               </div>
 
@@ -1855,6 +1629,7 @@ export default function VictimPortal() {
                 resources={resources}
                 incidents={mySentIncidents}
                 queuedItems={queuedItems}
+                responders={showNearbyResponders ? nearbyResponders : []}
                 highlightedTarget={highlightedTarget}
                 locationLabel={
                   locationSource === "manual"
@@ -1875,6 +1650,116 @@ export default function VictimPortal() {
                   setGpsStatus("Manual map pin set");
                 }}
               />
+
+              {showNearbyResponders && (
+                <div style={{ marginTop: 14 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      marginBottom: 8,
+                    }}
+                  >
+                    <h3 style={{ fontSize: "0.92rem", margin: 0 }}>
+                      <Compass
+                        size={15}
+                        style={{ verticalAlign: "middle", marginRight: 6 }}
+                      />
+                      Nearest Rescue Responders ({nearbyResponders.length})
+                    </h3>
+                    <select
+                      aria-label="Filter responder role"
+                      className="select"
+                      style={{
+                        width: "auto",
+                        padding: "5px 10px",
+                        fontSize: "0.82rem",
+                      }}
+                      value={responderRoleFilter}
+                      onChange={(e) => setResponderRoleFilter(e.target.value)}
+                    >
+                      <option value="all">All Responder Units</option>
+                      <option value="paramedic">Medical / Paramedic</option>
+                      <option value="fire_rescue">Fire &amp; Search</option>
+                      <option value="flood_rescue">Flood Boat Rescue</option>
+                      <option value="ngo_relief">NGO Relief</option>
+                      <option value="coordinator">Command HQ</option>
+                    </select>
+                  </div>
+
+                  {loadingResponders ? (
+                    <p className="muted">Finding nearest rescue units...</p>
+                  ) : nearbyResponders.length === 0 ? (
+                    <p className="muted">
+                      No active responder units found within {radiusKm} km. Try
+                      increasing the search radius above.
+                    </p>
+                  ) : (
+                    <div className="resource-list" style={{ marginTop: 0 }}>
+                      {nearbyResponders.map((unit) => {
+                        const isSelected =
+                          highlightedTarget?.kind === "responder" &&
+                          highlightedTarget.id === unit.id;
+                        return (
+                          <div
+                            key={unit.id}
+                            role="button"
+                            tabIndex={0}
+                            className={`resource-card clickable ${
+                              isSelected ? "selected" : ""
+                            }`}
+                            onClick={() =>
+                              setHighlightedTarget({
+                                kind: "responder",
+                                id: unit.id,
+                                nonce: Date.now(),
+                              })
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setHighlightedTarget({
+                                  kind: "responder",
+                                  id: unit.id,
+                                  nonce: Date.now(),
+                                });
+                              }
+                            }}
+                          >
+                            <div className="resource-header">
+                              <span className="tag hospital">
+                                {ROLE_LABEL[unit.role]}
+                              </span>
+                              <strong>{unit.distanceKm ?? "?"} km</strong>
+                            </div>
+                            <div style={{ fontWeight: 700, fontSize: "0.92rem" }}>
+                              {unit.unitName}
+                            </div>
+                            <div
+                              className="muted"
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                marginTop: 6,
+                              }}
+                            >
+                              <span style={{ textTransform: "capitalize" }}>
+                                Status: {unit.status.replace("_", " ")}
+                              </span>
+                              <span style={{ color: isSelected ? "#0369a1" : undefined }}>
+                                {isSelected ? "Highlighted on Map" : "Show on Map"}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="resource-list">
                 {resources.map((res) => {

@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import {
   CreateSosInput,
   IncidentStatus,
+  NearbyResponder,
   RescueResource,
   ResponderProfile,
   ResponderRole,
@@ -535,6 +536,83 @@ export async function findNearbyResources(
   return { resources: nearby, backend: "local-spatial-fallback" };
 }
 
+export async function findNearbyResponders(
+  lat: number,
+  lng: number,
+  radiusKm = 25,
+  role?: string
+): Promise<{
+  responders: NearbyResponder[];
+  backend: StorageBackend;
+}> {
+  const pool = getPool();
+  if (pool) {
+    try {
+      await ensureSchema(pool);
+      const radiusMeters = radiusKm * 1000;
+      const params: unknown[] = [lat, lng, radiusMeters];
+      let roleClause = "";
+      if (role && role !== "all") {
+        params.push(role);
+        roleClause = `AND role = $${params.length}`;
+      }
+
+      const query = `
+        SELECT
+          id,
+          unit_name,
+          role,
+          status,
+          lat,
+          lng,
+          ROUND(
+            (earth_distance(ll_to_earth($1, $2), ll_to_earth(lat, lng)) / 1000.0)::numeric,
+            2
+          ) AS distance_km
+        FROM responders
+        WHERE status <> 'off_duty'
+          AND earth_box(ll_to_earth($1, $2), $3) @> ll_to_earth(lat, lng)
+          AND earth_distance(ll_to_earth($1, $2), ll_to_earth(lat, lng)) <= $3
+          ${roleClause}
+        ORDER BY distance_km ASC
+        LIMIT 20;
+      `;
+      const result = await pool.query(query, params);
+      const responders: NearbyResponder[] = result.rows.map((row) => ({
+        id: String(row.id),
+        unitName: String(row.unit_name),
+        role: row.role as ResponderRole,
+        status: row.status as ResponderUnitStatus,
+        lat: Number(row.lat),
+        lng: Number(row.lng),
+        distanceKm:
+          row.distance_km !== undefined ? Number(row.distance_km) : undefined,
+      }));
+      return { responders, backend: "postgres-postgis" };
+    } catch {
+      // Fall back to local spatial engine
+    }
+  }
+
+  const store = readLocalStore();
+  let poolUnits = store.responders.filter((r) => r.status !== "off_duty");
+  if (role && role !== "all") {
+    poolUnits = poolUnits.filter((r) => r.role === role);
+  }
+  const nearby = queryNearbySpatial(poolUnits, lat, lng, radiusKm, 20).map(
+    (u): NearbyResponder => ({
+      id: u.id,
+      unitName: u.unitName,
+      role: u.role,
+      status: u.status,
+      lat: u.lat,
+      lng: u.lng,
+      distanceKm: u.distanceKm,
+    })
+  );
+  return { responders: nearby, backend: "local-spatial-fallback" };
+}
+
 export async function listIncidents(
   lat?: number,
   lng?: number,
@@ -615,21 +693,6 @@ export async function createIncident(input: CreateSosInput): Promise<{
   if (pool) {
     try {
       await ensureSchema(pool);
-      const existing = await pool.query(
-        `SELECT id, client_id, reporter_name, contact_phone, emergency_type,
-                severity, people_count, notes, image_data, voice_data, voice_duration_sec, victim_id, victim_height, victim_weight, emergency_contact_name, emergency_contact_phone, blood_group, medical_notes, lat, lng, status, assigned_unit,
-                queued_offline, client_created_at, synced_at
-         FROM sos_incidents WHERE client_id = $1`,
-        [input.clientId]
-      );
-      if (existing.rows.length > 0) {
-        return {
-          incident: mapIncidentRow(existing.rows[0]),
-          backend: "postgres-postgis",
-          deduplicated: true,
-        };
-      }
-
       const insert = await pool.query(
         `INSERT INTO sos_incidents (
           id, client_id, reporter_name, contact_phone, emergency_type,
@@ -638,6 +701,7 @@ export async function createIncident(input: CreateSosInput): Promise<{
           emergency_contact_phone, blood_group, medical_notes,
           lat, lng, status, queued_offline, client_created_at, synced_at
         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,'pending',$21,$22,NOW())
+        ON CONFLICT (client_id) DO NOTHING
         RETURNING id, client_id, reporter_name, contact_phone, emergency_type,
                   severity, people_count, notes, image_data, voice_data, voice_duration_sec, victim_id, victim_height, victim_weight, emergency_contact_name, emergency_contact_phone, blood_group, medical_notes, lat, lng, status, assigned_unit,
                   queued_offline, client_created_at, synced_at`,
@@ -666,11 +730,28 @@ export async function createIncident(input: CreateSosInput): Promise<{
           clientCreatedAt,
         ]
       );
-      return {
-        incident: mapIncidentRow(insert.rows[0]),
-        backend: "postgres-postgis",
-        deduplicated: false,
-      };
+      if (insert.rows.length > 0) {
+        return {
+          incident: mapIncidentRow(insert.rows[0]),
+          backend: "postgres-postgis",
+          deduplicated: false,
+        };
+      }
+
+      const existing = await pool.query(
+        `SELECT id, client_id, reporter_name, contact_phone, emergency_type,
+                severity, people_count, notes, image_data, voice_data, voice_duration_sec, victim_id, victim_height, victim_weight, emergency_contact_name, emergency_contact_phone, blood_group, medical_notes, lat, lng, status, assigned_unit,
+                queued_offline, client_created_at, synced_at
+         FROM sos_incidents WHERE client_id = $1`,
+        [input.clientId]
+      );
+      if (existing.rows.length > 0) {
+        return {
+          incident: mapIncidentRow(existing.rows[0]),
+          backend: "postgres-postgis",
+          deduplicated: true,
+        };
+      }
     } catch {
       // Fall back to local store
     }
@@ -723,6 +804,28 @@ export async function createIncident(input: CreateSosInput): Promise<{
     backend: "local-spatial-fallback",
     deduplicated: false,
   };
+}
+
+export async function getIncidentById(id: string): Promise<SosIncident | null> {
+  const pool = getPool();
+  if (pool) {
+    try {
+      await ensureSchema(pool);
+      const res = await pool.query(
+        `SELECT id, client_id, reporter_name, contact_phone, emergency_type,
+                severity, people_count, notes, image_data, voice_data, voice_duration_sec, victim_id, victim_height, victim_weight, emergency_contact_name, emergency_contact_phone, blood_group, medical_notes, lat, lng, status, assigned_unit,
+                queued_offline, client_created_at, synced_at
+         FROM sos_incidents WHERE id = $1`,
+        [id]
+      );
+      return res.rows[0] ? mapIncidentRow(res.rows[0]) : null;
+    } catch {
+      // Fall back to local store
+    }
+  }
+
+  const store = readLocalStore();
+  return store.incidents.find((item) => item.id === id) ?? null;
 }
 
 export async function updateIncidentStatus(

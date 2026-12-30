@@ -7,6 +7,8 @@ import {
   createIncident,
   deleteRescuedIncident,
   findNearbyResources,
+  findNearbyResponders,
+  getIncidentById,
   getResponderById,
   getStorageBackend,
   getVictimById,
@@ -37,7 +39,11 @@ import {
   verifySessionToken,
   verifyVictimSessionToken,
 } from "../src/lib/auth";
-import { EMERGENCY_TARGET_ROLES } from "../src/lib/notifications";
+import {
+  EMERGENCY_TARGET_ROLES,
+  ROLE_LABEL,
+  isAlertRelevantToRole,
+} from "../src/lib/notifications";
 import { isSafeAudioDataUrl } from "../src/lib/media";
 
 function loadEnvLocal(): void {
@@ -186,6 +192,28 @@ async function startServer() {
     }
 
     const data = await findNearbyResources(lat, lng, radiusKm, category);
+    res.json(data);
+  });
+
+  app.get("/api/responders/nearby", async (req, res) => {
+    const lat = Number(req.query.lat ?? "17.385");
+    const lng = Number(req.query.lng ?? "78.4867");
+    const radiusKm = Math.min(
+      20_000,
+      Math.max(1, Number(req.query.radiusKm ?? "25"))
+    );
+    const roleParam = String(req.query.role ?? "all");
+    const role =
+      roleParam === "all" || VALID_ROLES.includes(roleParam as ResponderRole)
+        ? roleParam
+        : "all";
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      res.status(400).json({ error: "Invalid lat/lng coordinates." });
+      return;
+    }
+
+    const data = await findNearbyResponders(lat, lng, radiusKm, role);
     res.json(data);
   });
 
@@ -575,6 +603,18 @@ async function startServer() {
       return;
     }
 
+    const existing = await getIncidentById(id);
+    if (!existing) {
+      res.status(404).json({ error: "Incident not found." });
+      return;
+    }
+    if (!isAlertRelevantToRole(existing.emergencyType, auth.role)) {
+      res.status(403).json({
+        error: `Your unit role (${ROLE_LABEL[auth.role]}) is not assigned to ${existing.emergencyType} emergencies.`,
+      });
+      return;
+    }
+
     const updated = await updateIncidentStatus(
       id,
       body.status,
@@ -592,6 +632,19 @@ async function startServer() {
     const auth = await requireResponder(req, res);
     if (!auth) return;
     const id = req.params.id;
+
+    const existing = await getIncidentById(id);
+    if (!existing) {
+      res.status(404).json({ error: "Incident not found." });
+      return;
+    }
+    if (!isAlertRelevantToRole(existing.emergencyType, auth.role)) {
+      res.status(403).json({
+        error: `Your unit role (${ROLE_LABEL[auth.role]}) is not assigned to ${existing.emergencyType} emergencies.`,
+      });
+      return;
+    }
+
     const result = await deleteRescuedIncident(id);
 
     if (!result.deleted) {

@@ -1,6 +1,6 @@
--- Geo Rescue PostgreSQL 19 Spatial Schema
--- Uses built-in cube + earthdistance extensions with GiST (R-tree) spatial indexes
--- so no external PostGIS installation is required.
+-- Geo Rescue PostgreSQL Spatial Schema
+-- Uses built-in cube + earthdistance contrib extensions with GiST spatial indexes
+-- (ll_to_earth / earth_box / earth_distance); does not require PostGIS.
 
 CREATE EXTENSION IF NOT EXISTS cube;
 CREATE EXTENSION IF NOT EXISTS earthdistance;
